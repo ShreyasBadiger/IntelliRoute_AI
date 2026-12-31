@@ -10,6 +10,10 @@ from types import MappingProxyType
 
 from intelliroute.domain.types import Capability, ExclusionReason, ProviderErrorCategory
 
+# `ProviderError.error_class` for a response with no choices or no message (research R12). The
+# retry policy reports it as `ProviderExecutionStatus.malformed_response`.
+MALFORMED_RESPONSE_ERROR_CLASS = "MalformedResponse"
+
 
 class RoutingError(Exception):
     """Base class for the errors raised when routing fails (spec FR-005.2)."""

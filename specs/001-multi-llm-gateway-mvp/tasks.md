@@ -456,7 +456,7 @@ LiteLLM adapter, error mapping, and same-model retries (spec FR-006, FR-009.4).
 
 ### Tests for Milestone 5 (write first, confirm they fail)
 
-- [ ] T046 [P] [US1] Write `tests/unit/infrastructure/test_mock_executor.py`. Cover each behavior in spec FR-006.2 (data-model.md `MockBehavior.kind`):
+- [X] T046 [P] [US1] Write `tests/unit/infrastructure/test_mock_executor.py`. Cover each behavior in spec FR-006.2 (data-model.md `MockBehavior.kind`):
   - `echo` and `fixed` return content plus deterministic `TokenUsage` (analysis finding M1). Assert exact values:
     - `echo` content is the last user message's text parts joined by `"\n"`; it is `""` with no user message, or when the last user message has only an image;
     - `fixed` content is `MockBehavior.fixed_content`, or `""` when that isn't configured;
@@ -477,13 +477,13 @@ LiteLLM adapter, error mapping, and same-model retries (spec FR-006, FR-009.4).
   - `malformed` raises `permanent`.
 
   Also check that `latency_ms` simulates slow responses, that a `timeout_s` shorter than `latency_ms` produces a `transient_timeout`, and that no credentials or network are used.
-- [ ] T047 [P] [US1] Write `tests/unit/infrastructure/test_litellm_error_mapping.py`. Cover every row of the research R12 table:
+- [X] T047 [P] [US1] Write `tests/unit/infrastructure/test_litellm_error_mapping.py`. Cover every row of the research R12 table:
   - connection errors, timeouts and 408, 429, and 500/502/503/504/529 are retryable;
   - 400/401/403/404/413/422, 501, 505, other statuses, and malformed responses (no choices, no message) are permanent;
   - (A1) 402 (for example OpenRouter's "insufficient credits") is permanent and carries no retry, and Groq- and OpenRouter-style 429 errors with a `Retry-After` header map to `transient` with `retry_after_s` set (research R12, R24).
 
   Also cover `Retry-After` parsing: seconds, an HTTP date, and missing or unparseable values give `None`; negative values clamp to 0. Check that the `ProviderError` only carries `error_class`, `status_code`, and `retry_after_s`, never provider message text.
-- [ ] T048 [P] [US1] Write `tests/integration/test_litellm_adapter.py`, exercising the real `LiteLLMExecutor` through LiteLLM `mock_response=` with no network access:
+- [X] T048 [P] [US1] Write `tests/integration/test_litellm_adapter.py`, exercising the real `LiteLLMExecutor` through LiteLLM `mock_response=` with no network access:
   - the forwarded FR-001.6 parameters, including `user`, reach `acompletion`;
   - `num_retries=0` and `max_retries=0` are always passed (approved deviation D-3: no duplicate retries);
   - `timeout` equals the `timeout_s` argument the caller passed;
@@ -491,7 +491,7 @@ LiteLLM adapter, error mapping, and same-model retries (spec FR-006, FR-009.4).
   - the response is normalized to `ExecutionResult`, with `tool_calls` passed through unchanged;
   - after `harden_litellm()`, `suppress_debug_info` is True and `success_callback`/`failure_callback` are empty (research R13);
   - (A1) for `groq` and `openrouter` models, `acompletion` receives the configured `provider_model` unchanged (`groq/…`, `openrouter/…:free`), the `api_key` read from `GROQ_API_KEY` or `OPENROUTER_API_KEY`, `api_base=None`, and the same retry-disabling arguments, and the mocked response is normalized like any other provider's (research R24).
-- [ ] T049 [P] [US1] Write `tests/unit/application/test_retry.py` (spec FR-006.3 and FR-009.4; research R2). Construct `RetryPolicy` from **plain values** only (`retry_count`, `backoff_base_s`, and a fake `Clock` whose `sleep` advances virtual time and records each wait); the absolute `deadline` is passed to each `run(call, deadline, attempt_timeout_s)` call, never to the constructor. This keeps every test deterministic and instant. Never import or build `Settings`. Use a scripted fake executor call, plus the mock behaviors from T046 where noted:
+- [X] T049 [P] [US1] Write `tests/unit/application/test_retry.py` (spec FR-006.3 and FR-009.4; research R2). Construct `RetryPolicy` from **plain values** only (`retry_count`, `backoff_base_s`, and a fake `Clock` whose `sleep` advances virtual time and records each wait); the absolute `deadline` is passed to each `run(call, deadline, attempt_timeout_s)` call, never to the constructor. This keeps every test deterministic and instant. Never import or build `Settings`. Use a scripted fake executor call, plus the mock behaviors from T046 where noted:
   - **retry budget**: with `retry_count` 0, 1, or 2, a retryable error gives exactly `retry_count + 1` attempts. A non-retryable error (authentication, authorization, invalid request, unsupported, or permanent) gives 1 attempt;
   - **retryable classes**: connection errors (`connection_error`), timeouts, rate limits (`rate_limited`), and retryable 5xx are each retried;
   - **slow responses**: a call slower than the per-attempt timeout times out, the attempt is counted, and it is retried;
@@ -509,14 +509,14 @@ LiteLLM adapter, error mapping, and same-model retries (spec FR-006, FR-009.4).
 
 ### Implementation for Milestone 5
 
-- [ ] T050 [P] [US1] Implement `MockModelExecutor` in `src/intelliroute/infrastructure/llm/mock_executor.py`. Behavior comes from `ModelDefinition.execution` (`MockBehavior`), covering all ten `MockBehaviorKind` values; `latency_ms` is simulated with `asyncio.sleep`, bounded by the `timeout_s` argument.
+- [X] T050 [P] [US1] Implement `MockModelExecutor` in `src/intelliroute/infrastructure/llm/mock_executor.py`. Behavior comes from `ModelDefinition.execution` (`MockBehavior`), covering all ten `MockBehaviorKind` values; `latency_ms` is simulated with `asyncio.sleep`, bounded by the `timeout_s` argument.
   - **Shared counting first** (research R11; analysis finding L1): add `MessageParts`, `count_message_parts(messages)`, `estimate_tokens(text_part_chars, message_count, image_count)`, and `estimate_text_tokens(text)` to `src/intelliroute/domain/tokens.py`, standard library only. `HeuristicTokenEstimator.estimate_input_tokens` must delegate to `estimate_tokens`, so its results don't change: the existing `tests/unit/domain/test_tokens.py` must still pass unmodified. Add tests for the new functions to that file: counting rules for string, list, and `null` content; ignored `tool_calls` and `name`; and image parts.
   - Refactor `tests/support/eval_dataset.py::routing_request` to call `count_message_parts`, keeping only its dataset-specific extra `images` count. T036, T040, and T045 must still pass unchanged.
   - Mock usage follows spec FR-006.2: `prompt_tokens = estimate_tokens(...)` over `count_message_parts(request.messages)`, `completion_tokens = estimate_text_tokens(content)`, and `total_tokens` is the sum. `echo` content follows FR-006.2.
   - `transient_then_success` state follows research R11 (owner-approved option A): a private `dict[int, weakref.ref[ProviderRequest]]` keyed by `id(request)` and checked with `ref() is request`. The entry is removed on success or by the weak reference's callback. There is no global counter, no value-based key, and no `await` between the check and the update. The `ModelExecutor` port is unchanged.
 
   Makes T046 pass. Depends on T013, T033.
-- [ ] T051 [P] [US1] Implement `LiteLLMExecutor` and `harden_litellm()` in `src/intelliroute/infrastructure/llm/litellm_executor.py`:
+- [X] T051 [P] [US1] Implement `LiteLLMExecutor` and `harden_litellm()` in `src/intelliroute/infrastructure/llm/litellm_executor.py`:
   - async `litellm.acompletion(model=provider_model, messages, api_key, api_base, timeout=timeout_s, num_retries=0, max_retries=0, user=request.user, **request.params)`. Neither LiteLLM nor the provider SDK client retries, so the application `RetryPolicy` stays the single retry mechanism (approved deviations D-2 and D-3);
   - normalizes the response, measures `attempt_latency_ms` (data-model.md `ExecutionResult.attempt_latency_ms`) for the attempt, and maps exceptions with the research R12 table (connection errors, timeouts, 429, and retryable 5xx are retryable errors; everything else is permanent), keeping the mapping in one table;
   - extracts `Retry-After` into `ProviderError.retry_after_s` when the response headers are available;
@@ -524,8 +524,8 @@ LiteLLM adapter, error mapping, and same-model retries (spec FR-006, FR-009.4).
   - (A1) contains no provider-specific branches: every provider, Groq and OpenRouter included, is called the same way with the configured `provider_model`, `api_key`, and `api_base` (research R24).
 
   Makes T047 and T048 pass. Depends on T013, T084.
-- [ ] T052 [US1] Implement `CompositeExecutor` in `src/intelliroute/infrastructure/llm/composite_executor.py`. It dispatches by `ModelDefinition.provider` (`mock` → mock executor, anything else → LiteLLM executor), driven only by configuration (spec NFR-014, check 4). Add the dispatch test to `tests/unit/infrastructure/test_mock_executor.py`, with (A1) a case for every non-mock `Provider` value, `groq` and `openrouter` included, so a future enum value can't be missed silently. Depends on T050, T051.
-- [ ] T053 [P] [US1] Implement `RetryPolicy(retry_count: int, backoff_base_s: float, clock: Clock)` in `src/intelliroute/application/retry.py` (research R2). It stores no deadline: the absolute request deadline, computed once at the API boundary (T064), arrives only through `run`. All arguments are plain values or domain ports, injected by the composition root (`api/app.py`), and the module never imports `Settings` or any infrastructure module (analysis finding I4). `run(call: Callable[[float], Awaitable[ExecutionResult]], deadline: float, attempt_timeout_s: float) -> ExecutionOutcome(result | error, attempts, provider_execution_status, provider_status_code, provider_phase_ms)`:
+- [X] T052 [US1] Implement `CompositeExecutor` in `src/intelliroute/infrastructure/llm/composite_executor.py`. It dispatches by `ModelDefinition.provider` (`mock` → mock executor, anything else → LiteLLM executor), driven only by configuration (spec NFR-014, check 4). Add the dispatch test to `tests/unit/infrastructure/test_mock_executor.py`, with (A1) a case for every non-mock `Provider` value, `groq` and `openrouter` included, so a future enum value can't be missed silently. Depends on T050, T051.
+- [X] T053 [P] [US1] Implement `RetryPolicy(retry_count: int, backoff_base_s: float, clock: Clock)` in `src/intelliroute/application/retry.py` (research R2). It stores no deadline: the absolute request deadline, computed once at the API boundary (T064), arrives only through `run`. All arguments are plain values or domain ports, injected by the composition root (`api/app.py`), and the module never imports `Settings` or any infrastructure module (analysis finding I4). `run(call: Callable[[float], Awaitable[ExecutionResult]], deadline: float, attempt_timeout_s: float) -> ExecutionOutcome(result | error, attempts, provider_execution_status, provider_status_code, provider_phase_ms)`:
   - retries only retryable errors (the `transient_timeout` and `transient` categories), on the same model, at most `retry_count` times;
   - waits `max(backoff_base_s × 2^(n−1), retry_after_s)` before retry *n*, counted against the deadline;
   - passes each attempt `timeout_s = min(attempt_timeout_s, deadline − now)`, where `deadline` is absolute (monotonic) and `attempt_timeout_s` is the selected model's `timeout_s`;

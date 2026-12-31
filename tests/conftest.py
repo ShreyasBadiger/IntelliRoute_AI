@@ -7,25 +7,31 @@ gateway from test fixtures with `app_factory` and talk to it in-process through 
 
 from __future__ import annotations
 
-import ipaddress
-import json
-import logging
 import os
-import socket
-import threading
-from asyncio import proactor_events, selector_events
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import AsyncExitStack
-from pathlib import Path
-from typing import Any
 
-import httpx
-import pytest
-from fastapi import FastAPI
+# Keep LiteLLM offline in every test process: without these, importing litellm starts a background
+# fetch of its remote model-cost map, and other self-initiated fetches stay possible (research R18).
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+os.environ.setdefault("LITELLM_OFFLINE_MODE", "true")
 
-from intelliroute.api.app import create_app
-from intelliroute.infrastructure.config.settings import Settings
-from intelliroute.infrastructure.logging import JsonFormatter
+import ipaddress  # noqa: E402
+import json  # noqa: E402
+import logging  # noqa: E402
+import socket  # noqa: E402
+import threading  # noqa: E402
+from asyncio import proactor_events, selector_events  # noqa: E402
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator  # noqa: E402
+from contextlib import AsyncExitStack  # noqa: E402
+from pathlib import Path  # noqa: E402
+from typing import Any  # noqa: E402
+
+import httpx  # noqa: E402
+import pytest  # noqa: E402
+from fastapi import FastAPI  # noqa: E402
+
+from intelliroute.api.app import create_app  # noqa: E402
+from intelliroute.infrastructure.config.settings import Settings  # noqa: E402
+from intelliroute.infrastructure.logging import JsonFormatter  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 PROVIDER_CREDENTIAL_VARS = (

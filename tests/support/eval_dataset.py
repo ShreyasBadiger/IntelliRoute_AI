@@ -17,6 +17,7 @@ from typing import Any
 import yaml
 
 from intelliroute.domain.routing_types import RoutingRequest
+from intelliroute.domain.tokens import count_message_parts
 from intelliroute.domain.types import Classification
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -51,31 +52,21 @@ def load_dataset(path: Path = DATASET_PATH) -> tuple[int, tuple[EvalEntry, ...]]
 
 
 def routing_request(entry: EvalEntry) -> RoutingRequest:
-    """Map a dataset entry to the domain's `RoutingRequest`, as `api/mappers.py` will."""
+    """Map a dataset entry to the domain's `RoutingRequest`, as `api/mappers.py` will.
+
+    Counting is delegated to the shared `count_message_parts` (research R11); only the dataset's
+    extra `images` field is handled here.
+    """
     raw = entry.raw
-    user_texts: list[str] = []
-    text_part_chars: list[int] = []
-    image_count = 0
-    messages = raw["messages"]
-    for message in messages:
-        content = message.get("content")
-        parts = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
-        for part in parts:
-            if part["type"] == "text":
-                text_part_chars.append(len(part["text"]))
-                if message["role"] == "user":
-                    user_texts.append(part["text"])
-            elif part["type"] == "image_url":
-                image_count += 1
-    image_count += len(raw.get("images") or [])
+    parts = count_message_parts(raw["messages"])
     response_format = raw.get("response_format") or {}
     return RoutingRequest(
         requested_model="auto",
-        user_texts=tuple(user_texts),
-        text_part_chars=tuple(text_part_chars),
-        message_count=len(messages),
-        turn_count=sum(1 for m in messages if m["role"] == "user"),
-        image_count=image_count,
+        user_texts=parts.user_texts,
+        text_part_chars=parts.text_part_chars,
+        message_count=parts.message_count,
+        turn_count=parts.turn_count,
+        image_count=parts.image_count + len(raw.get("images") or []),
         has_tools=bool(raw.get("tools")),
         structured_output_requested=response_format.get("type") in STRUCTURED_FORMATS,
         max_output_tokens=None,
