@@ -117,10 +117,10 @@ factory with the health endpoint. Every later milestone needs these.
 - [ ] T008 [P] Define the domain enums in `src/intelliroute/domain/types.py` as `enum.StrEnum`, using exactly the values in data-model.md §1: `Classification`, `Capability`, `Provider`, `AvailabilityReason`, `ExclusionReason`, `DecidingFactor`, `ExecutionStatus`, `ProviderErrorCategory`, `ProviderExecutionStatus`, `CredentialPolicy`, `MockBehaviorKind`. Keep the `ExclusionReason` members in evaluation order.
 - [ ] T009 [P] Define frozen dataclasses for the configured entities in `src/intelliroute/domain/models.py`:
   - `ModelDefinition`, citing data-model.md `ModelDefinition.model_id`, `.provider`, `.provider_model`, `.capabilities`, `.context_window`, `.input_price_per_mtok`, `.output_price_per_mtok`, `.available`, `.availability_reason`, `.priorities`, `.allowed_policies`, `.timeout_s`, `.execution`;
-  - `ExecutionTarget` and `MockBehavior` (the `ModelDefinition.execution` sub-fields: `MockBehavior.kind`, `.latency_ms`, `.fixed_content`, `.retry_after_s`);
-  - `ApiClient`, citing `ApiClient.client_id`, `.key_sha256`, `.enabled`, `.policies`;
-  - `ClientContext(client_id, policies)` (data-model §2.3);
-  - `RoutingRules`, citing `RoutingRules.moderate_min_tokens`, `.moderate_min_turns`, `.complex_min_tokens`, `.complex_min_turns`, `.long_context_min_tokens`, `.default_output_reserve_tokens`, `.reasoning_keywords`, `.extraction_keywords`, `.classification_capabilities`.
+  - `ExecutionTarget` and `MockBehavior` (the `ModelDefinition.execution` sub-fields), citing data-model.md §2.1 `MockBehavior.kind`, `MockBehavior.latency_ms` (≥ 0), `MockBehavior.fixed_content` (only with `fixed`), and `MockBehavior.retry_after_s` (≥ 0; only with `rate_limited`);
+  - `ApiClient`, citing data-model.md §2.3 `ApiClient.client_id` (pattern `^[a-z0-9][a-z0-9._-]{0,63}$`, unique), `ApiClient.key_sha256` (32 bytes, unique across clients, never logged), `ApiClient.enabled`, and `ApiClient.policies` (every entry exists in the registry's policies);
+  - `ClientContext(client_id, policies)` (data-model.md §2.3);
+  - `RoutingRules`, citing data-model.md §2.4 `RoutingRules.moderate_min_tokens`, `.moderate_min_turns`, `.complex_min_tokens`, `.complex_min_turns`, `.long_context_min_tokens`, `.default_output_reserve_tokens`, `.reasoning_keywords`, `.extraction_keywords`, `.classification_capabilities`, and the §2.4 rules: `moderate_min_tokens < complex_min_tokens < long_context_min_tokens`, `moderate_min_turns < complex_min_turns`, and keyword lists of non-empty lowercase strings with no duplicates.
 
   Use `Decimal` for prices. Mapping fields are frozen (for example with `types.MappingProxyType`). Depends on T008.
 - [ ] T010 [P] Define frozen dataclasses for the per-request entities in `src/intelliroute/domain/routing_types.py`:
@@ -175,7 +175,7 @@ factory with the health endpoint. Every later milestone needs these.
   - after configuration the root logger has exactly one handler, and it is a `QueueHandler`;
   - logging from a coroutine doesn't call the console handler on the event-loop thread (checked with a recording handler that notes its thread id);
   - stopping the listener flushes every queued record;
-  - with a queue capacity of 2 and the listener paused, the third log call returns immediately (never blocks), the record is dropped, `dropped_records` becomes 1, and a `log_records_dropped` event with count 1 is written after the listener resumes or stops.
+  - with a queue capacity of 2 and the listener not yet started, the third log call returns immediately (never blocks), the record is dropped, `dropped_records` becomes 1, and a `log_records_dropped` event with count 1 is written after the listener is started and stopped.
 
   Depends on T016.
 
@@ -197,10 +197,12 @@ factory with the health endpoint. Every later milestone needs these.
     | `mock-nousage` | `no_usage` |
     | `mock-malformed` | `malformed` |
     | `mock-slow` | `echo` with `latency_ms` > the test per-attempt timeout |
+    | `mock-text` | `echo`; capabilities `chat` and `structured_output` only (no `vision`); allowed policy `text-only` only |
 
+    `mock-general` declares the `vision` capability and allows the `general` policy. In addition to the 3 policy profiles, the fixture declares a `text-only` policy whose only model is `mock-text`.
   - `tests/fixtures/models.empty.yaml` (`models: []`);
   - `tests/fixtures/routing.test.yaml` (defaults);
-  - `tests/fixtures/clients.test.yaml`: one client per policy profile, one disabled client, and one client authorized for no model.
+  - `tests/fixtures/clients.test.yaml`: one client per policy profile (including a `general` client), one client whose only policy is `text-only` (used for the S16 / unsupported-`vision` 422 case), one disabled client, and one client authorized for no model.
 
   Test keys are random strings of at least 22 characters (spec FR-002.5), documented in a comment in `tests/conftest.py`. They are **test-only credentials**: allowed only in `tests/conftest.py` and `tests/fixtures/clients.test.yaml`, valid only for test apps built from test fixtures, and never usable against a live deployment or real provider. Depends on T004.
 - [ ] T020 Write `tests/unit/infrastructure/test_config_schemas.py`, with **one failing test for each rejection rule** in contracts/configuration.md §1, §2, and §3:
@@ -215,7 +217,7 @@ factory with the health endpoint. Every later milestone needs these.
   - `ModelsFile`, citing data-model.md `ModelsFile.version`, `.policies`, `.providers`, `.models`;
   - `ProviderConfig` (`credentials: CredentialPolicy`);
   - `ModelConfig` and its sub-models, citing data-model.md `ModelConfig.id`, `.provider`, `.provider_model`, `.capabilities`, `.context_window`, `.pricing`, `.enabled`, `.priorities`, `.allowed_policies`, `.timeout_s`, `.api_key_env`, `.api_base`, `.mock` (with `MockBehavior.kind` restricted to the `MockBehaviorKind` values);
-  - `RoutingFile`, mirroring the `RoutingRules` fields, and citing data-model.md `RoutingFile.version`;
+  - `RoutingFile`, mirroring the data-model.md §2.4 `RoutingRules` fields and enforcing their validation rules (`moderate_min_tokens < complex_min_tokens < long_context_min_tokens`, `moderate_min_turns < complex_min_turns`, keyword lists of non-empty lowercase strings with no duplicates), and citing data-model.md `RoutingFile.version`;
   - `ClientsFile` and `ClientConfig`, citing data-model.md `ClientsFile.version` and `ClientConfig.client_id`, `.key_sha256`, `.enabled`, `.policies`.
 
   Implement the multi-field checks and the secret-pattern scan from data-model §3.2 and research R10. Makes T020 pass. Depends on T008, T020.
@@ -236,7 +238,9 @@ factory with the health endpoint. Every later milestone needs these.
   Makes T022 pass. Depends on T012, T015, T016, T021, T022.
 - [ ] T024 [P] Create the shipped configuration (contracts/configuration.md §1–3):
   - `config/models.yaml`: the real-provider example; OpenAI declared `credentials: required`, as quickstart S15 expects;
-  - `config/models.mock.yaml`: mock models covering every classification, capability, policy, and mock behavior, using the standard mock ids from T019 (including `mock-general`, `mock-timeout`, and `mock-flaky`, which quickstart S7, S10, and S11 use). It also declares a `text-only` policy whose only model, `mock-text` (capabilities `chat` and `structured_output`; no `vision`), lets quickstart S16 demonstrate a 422 for a client that holds only that policy. The policies that `clients.example.yaml` documents for a developer key authorize at least one `vision` model, so the S16 contrast request returns 200;
+  - `config/models.mock.yaml`: mock models covering every classification, capability, policy, and mock behavior, using the standard mock ids from T019 (including `mock-general`, `mock-timeout`, and `mock-flaky`, which quickstart S7, S10, and S11 use). It declares the same `mock-text` model and `text-only` policy as T019. For quickstart S16:
+    - a client with `policies: [text-only]` can reach only `mock-text`, which has no `vision`, so an image request returns 422 `unsupported_capability` naming `vision`;
+    - a client with `policies: [general]` (the policy used by the developer key in quickstart §2 and by the `clients.example.yaml` entry, contracts/configuration.md §3) can reach `mock-general`, which declares `vision` and allows `general`, so the same request returns 200;
   - `config/routing.yaml` (defaults);
   - `config/clients.example.yaml`: one placeholder entry whose `key_sha256` matches no real key, plus comments explaining how to generate a key of at least 128 bits and put its hash in the git-ignored `config/clients.local.yaml`. **No usable key is shipped** (spec FR-002.5).
 
@@ -403,7 +407,7 @@ LiteLLM adapter, error mapping, and same-model retries (spec FR-006, FR-009.4).
   - `api_key` is read at call time from the environment variable named in `ModelDefinition.execution`;
   - the response is normalized to `ExecutionResult`, with `tool_calls` passed through unchanged;
   - after `harden_litellm()`, `suppress_debug_info` is True and `success_callback`/`failure_callback` are empty (research R13).
-- [ ] T049 [P] [US1] Write `tests/unit/application/test_retry.py` (spec FR-006.3 and FR-009.4; research R2). Construct `RetryPolicy` from **plain values** only (`retry_count`, `backoff_base_s`, `total_deadline_s`, and a fake `Clock` whose `sleep` advances virtual time and records each wait), so every test is deterministic and instant. Never import or build `Settings`. Use a scripted fake executor call, plus the mock behaviors from T046 where noted:
+- [ ] T049 [P] [US1] Write `tests/unit/application/test_retry.py` (spec FR-006.3 and FR-009.4; research R2). Construct `RetryPolicy` from **plain values** only (`retry_count`, `backoff_base_s`, and a fake `Clock` whose `sleep` advances virtual time and records each wait); the absolute `deadline` is passed to each `run(call, deadline, attempt_timeout_s)` call, never to the constructor. This keeps every test deterministic and instant. Never import or build `Settings`. Use a scripted fake executor call, plus the mock behaviors from T046 where noted:
   - **retry budget**: with `retry_count` 0, 1, or 2, a retryable error gives exactly `retry_count + 1` attempts. A non-retryable error (authentication, authorization, invalid request, unsupported, or permanent) gives 1 attempt;
   - **retryable classes**: connection errors (`connection_error`), timeouts, rate limits (`rate_limited`), and retryable 5xx are each retried;
   - **slow responses**: a call slower than the per-attempt timeout times out, the attempt is counted, and it is retried;
@@ -430,7 +434,7 @@ LiteLLM adapter, error mapping, and same-model retries (spec FR-006, FR-009.4).
 
   Makes T047 and T048 pass. Depends on T013.
 - [ ] T052 [US1] Implement `CompositeExecutor` in `src/intelliroute/infrastructure/llm/composite_executor.py`. It dispatches by `ModelDefinition.provider` (`mock` → mock executor, anything else → LiteLLM executor), driven only by configuration (spec NFR-014, check 4). Add the dispatch test to `tests/unit/infrastructure/test_mock_executor.py`. Depends on T050, T051.
-- [ ] T053 [P] [US1] Implement `RetryPolicy(retry_count: int, backoff_base_s: float, total_deadline_s: float, clock: Clock)` in `src/intelliroute/application/retry.py` (research R2). All arguments are plain values or domain ports, injected by the composition root (`api/app.py`), and the module never imports `Settings` or any infrastructure module (analysis finding I4). `run(call: Callable[[float], Awaitable[ExecutionResult]], deadline: float, attempt_timeout_s: float) -> ExecutionOutcome(result | error, attempts, provider_execution_status, provider_status_code, provider_phase_ms)`:
+- [ ] T053 [P] [US1] Implement `RetryPolicy(retry_count: int, backoff_base_s: float, clock: Clock)` in `src/intelliroute/application/retry.py` (research R2). It stores no deadline: the absolute request deadline, computed once at the API boundary (T064), arrives only through `run`. All arguments are plain values or domain ports, injected by the composition root (`api/app.py`), and the module never imports `Settings` or any infrastructure module (analysis finding I4). `run(call: Callable[[float], Awaitable[ExecutionResult]], deadline: float, attempt_timeout_s: float) -> ExecutionOutcome(result | error, attempts, provider_execution_status, provider_status_code, provider_phase_ms)`:
   - retries only retryable errors (the `transient_timeout` and `transient` categories), on the same model, at most `retry_count` times;
   - waits `max(backoff_base_s × 2^(n−1), retry_after_s)` before retry *n*, counted against the deadline;
   - passes each attempt `timeout_s = min(attempt_timeout_s, deadline − now)`, where `deadline` is absolute (monotonic) and `attempt_timeout_s` is the selected model's `timeout_s`;
@@ -476,7 +480,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   - a spy executor is never called on a 401;
   - the `auth_rejected` log event contains no key, hash, or prompt text, checked with the shared `tests/support/assertions.py` helper;
   - no `routing_decision` event is emitted.
-- [ ] T056 [US2] Implement `ApiKeyStore.authenticate(raw_key) -> ClientContext | None` in `src/intelliroute/infrastructure/security/key_store.py` (research R9), using `ApiClient.key_sha256`, `ApiClient.enabled`, and `ApiClient.policies`. Keys shorter than 22 characters are rejected before hashing. Makes T054 pass. Depends on T009, T023.
+- [ ] T056 [US2] Implement `ApiKeyStore.authenticate(raw_key) -> ClientContext | None` in `src/intelliroute/infrastructure/security/key_store.py` (research R9), using data-model.md §2.3 `ApiClient.key_sha256` (32-byte SHA-256 digest, unique across clients, compared in constant time and never logged), `ApiClient.enabled` (disabled clients are rejected with the same 401), `ApiClient.policies`, and `ApiClient.client_id` (returned in `ClientContext` as the tenant identifier). Keys shorter than 22 characters are rejected before hashing. Makes T054 pass. Depends on T009, T023.
 - [ ] T057 [US2] Implement the `require_client` dependency in `src/intelliroute/api/dependencies.py`:
   - strict `Bearer <key>` parsing;
   - on success, store the `ClientContext` on `request.state` and set the logging `client_id` context variable (the tenant identifier; approved deviation D-4);
@@ -562,7 +566,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
     4. reads `await request.body()`;
     5. validates with `ChatCompletionRequest.model_validate_json(body)`. A malformed body or schema failure raises a validation error, which T063 maps to 400 with a minimal routing record for the authenticated client;
     6. converts the request with `to_domain(...)`;
-    7. computes `deadline = t0 + total_deadline_s` (t0 from the middleware);
+    7. computes the absolute request deadline **once, here at the API boundary**: `deadline = t0 + total_deadline_s` (t0 from the middleware; `total_deadline_s` is a plain value injected by the composition root). Nothing else computes or stores a request deadline;
     8. calls `ChatCompletionService.complete(routing_request, provider_request, client, request_id, deadline)`. The service receives only domain objects.
 
     The route then:
@@ -573,7 +577,8 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   - The OpenAPI schema for the endpoint's request body is supplied explicitly (`openapi_extra`), so the published contract still shows `ChatCompletionRequest`.
   - `src/intelliroute/api/app.py`, in the lifespan:
     - wire `CompositeExecutor` and `RoutingEngine`;
-    - build `RetryPolicy` from `Settings.retry_count`, `Settings.retry_backoff_base_s`, `Settings.total_deadline_s`, and `SystemClock`, passed as plain values;
+    - build `RetryPolicy` from `Settings.retry_count`, `Settings.retry_backoff_base_s`, and `SystemClock`, passed as plain values (no deadline is stored in `RetryPolicy`);
+    - pass `Settings.total_deadline_s` as a plain value to the chat route (step 7), the only place the request deadline is computed;
     - build `RequestLimits` from `Settings.max_messages` and `Settings.max_images`;
     - construct the service;
     - call `harden_litellm()` at startup.
@@ -653,7 +658,7 @@ passes with no credentials and no network access.
 package the app.
 
 - [ ] T073 Audit test coverage against the spec. Every acceptance scenario (US1–US6), every Edge Cases bullet, every FR-009.2 row (including 413), the four NFR-014 checks, and SC-002, SC-003, SC-005, SC-007, SC-008, and SC-010 must map to at least one automated test. Add a `# covers: US3-7, FR-009.2/404, …` comment to each test, and write the missing tests in the existing files under `tests/unit/`, `tests/integration/`, and `tests/contract/`. Outcome: no uncovered automatable acceptance criterion. Depends on T045, T062, T065–T067, T070–T072.
-- [ ] T074 Validate error handling and authentication **manually**, against a running server (`uv run uvicorn intelliroute.main:app`), using quickstart scenarios S2, S8, S9, S13–S19. Fix any deviation from spec FR-001.8, FR-002, and FR-009. The automated suites (`tests/integration/test_errors.py`, `tests/integration/test_auth.py`) are already audited by T073 and run by T075, so they aren't repeated here (analysis finding D1). Depends on T073.
+- [ ] T074 Validate error handling and authentication **manually**, against a running server (`uv run uvicorn intelliroute.main:app`), using quickstart scenarios S2, S8, S9, and S13–S19, **including S16b** (malformed JSON with no key, an invalid key, and a valid key: 401, 401, and 400 plus one `routing_decision` event, confirming authentication happens before JSON parsing, research R21). Fix any deviation from spec FR-001.8, FR-002, and FR-009. The automated suites (`tests/integration/test_errors.py`, `tests/integration/test_auth.py`) are already audited by T073 and run by T075, so they aren't repeated here (analysis finding D1). Depends on T073.
 - [ ] T075 Run the formatting, lint, and test gates over `src/intelliroute/` and `tests/`: `uv run ruff format .`, `uv run ruff check .`, `uv run mypy src` (strict), and `uv run pytest` (the full default suite, including the integration suites from T074's scope). Fix every finding. Outcome: all four exit 0. Depends on T073.
 - [ ] T076 [P] Create the performance benchmark (research R20, SC-009):
   - `tests/fixtures/models.bench.yaml`: 20 `echo` mock models with 0 ms latency, across 4 policies;
@@ -699,7 +704,7 @@ package the app.
   - the key decisions, approved deviations D-1 to D-4, and trade-offs (summarized from plan.md, linking research.md).
 
   Depends on T064.
-- [ ] T082 Run the full quickstart validation (`specs/001-multi-llm-gateway-mvp/quickstart.md` §1–6): install, the automated gates, local run with S1–S19, the Docker check, `uv run pytest tests/eval -s`, and `uv run pytest -m perf -s` on reference hardware.
+- [ ] T082 Run the full quickstart validation (`specs/001-multi-llm-gateway-mvp/quickstart.md` §1–6): install, the automated gates, local run with S1–S19 (including S16b, the malformed-JSON authentication-order check), the Docker check, `uv run pytest tests/eval -s`, and `uv run pytest -m perf -s` on reference hardware.
 
   **Manual routing-explanation review (SC-006; analysis finding G5)**: pick 10 routed requests from the evaluation dataset that cover all four classifications, at least one cost tie-break, one identifier tie-break, one explicit request, and one request where models were excluded. A reviewer who has not read the code confirms, from each `intelliroute.routing_reason` alone, why that model was selected. Record each sample's request id, reason, and verdict. The criterion passes only if all 10 are confirmed.
 

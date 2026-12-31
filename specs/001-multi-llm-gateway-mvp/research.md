@@ -51,9 +51,11 @@ alternatives that were rejected.
     Backoff waits count against the deadline.
   - **No duplicate retries**: LiteLLM is called with `num_retries=0` and `max_retries=0`, and the
     Router is never used (R1). Attempts are therefore never multiplied.
-  - **Plain inputs only**: `RetryPolicy` receives `retry_count`, `backoff_base_s`,
-    `total_deadline_s`, and a `Clock` port (monotonic time plus `sleep`) as plain constructor
-    values from the composition root (`api/app.py`). It never imports infrastructure `Settings`.
+  - **Plain inputs only**: `RetryPolicy` receives `retry_count`, `backoff_base_s`, and a `Clock`
+    port (monotonic time plus `sleep`) as plain constructor values from the composition root
+    (`api/app.py`). It never imports infrastructure `Settings`. It stores **no deadline**: the
+    API layer computes the absolute deadline once (`t0 + total_deadline_s`) and passes it to
+    every `run(call, deadline, attempt_timeout_s)` call, so deadline ownership isn't duplicated.
   - **Measurements**: it reports the attempt count, the final `ProviderExecutionStatus`, the
     provider status code, and the duration of the whole provider-execution phase (all attempts
     plus waits). That duration is `RoutingRecord.provider_latency_ms`.
