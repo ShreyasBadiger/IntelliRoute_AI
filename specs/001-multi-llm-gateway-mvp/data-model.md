@@ -386,7 +386,8 @@ ClientConfig { client_id, key_sha256: str (^[0-9a-f]{64}$), enabled: bool=true, 
 
 Checks that span several files: client ids are unique, `key_sha256` values are unique, and every
 client policy exists in `ModelsFile.policies`. Because of the last check, clients are validated
-after the models file.
+after the models file. A declared policy that no model allows, and a client whose policies match
+no model, are valid (spec FR-010.7); such a client fails closed at request time.
 
 ---
 

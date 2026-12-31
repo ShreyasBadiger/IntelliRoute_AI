@@ -384,8 +384,9 @@ alternatives that were rejected.
     models are available.
   - `GET /v1/models` requires authentication. It returns an OpenAI-compatible model list,
     **filtered to models the caller's policies allow**. Each entry has an `intelliroute`
-    extension with provider, capabilities, context window, prices, availability, and priorities.
-    It never includes credential references (`api_key_env`, `api_base`).
+    extension with provider, capabilities, context window, prices, billing tier (Amendment A1),
+    availability, and priorities. It never includes credential references (`api_key_env`,
+    `api_base`). A caller whose policies match no model gets an empty list (spec FR-010.7).
 - **Rationale**:
   - The planning input asks for a registry inspection endpoint with access control. Filtering by
     policy gives per-client visibility without adding a separate admin role.

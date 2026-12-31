@@ -133,6 +133,20 @@ satisfied). The data model, contracts, and quickstart keep:
 
 No new violations were introduced.
 
+**Amendment A1 re-check (free-tier providers, 2026-12-31)**: PASS, with the constitution unchanged
+(v1.1.0):
+- **I**: Groq and OpenRouter are configuration-only. Routing inputs are unchanged, and `billing`
+  is never a routing input.
+- **II**: authorization stays step 1; a paid model can't allow a free-only policy (startup check),
+  and there is no fallback, so a free-only client can't reach a paid model. The `provider_model`
+  prefix rule keeps each credential with its own vendor. Clients whose policies match no model
+  fail closed (spec FR-010.7).
+- **III**: execution stays in LiteLLM, with no provider-specific code (R24).
+- **VI**: every automated test uses mocked providers under the network guard with no bypass.
+  Real free-tier checks are only the manual script `scripts/live_smoke.py`, which is not a test,
+  is never run by pytest or CI, and is excluded from the image (R18, R24).
+- **VII**: no new layer or service.
+
 ## Architecture
 
 ### Layers and dependency rule
@@ -361,6 +375,11 @@ marker or fixture bypasses the guard. Real-provider checks are only the manual s
   because it changes quickly. Reproducibility comes from the lockfile.
 - **Docker**: multi-stage build. The builder stage runs `uv sync --frozen --no-dev`; the runtime
   stage is `python:3.11-slim` running as a non-root user, with `config/` mounted read-only.
+  `.dockerignore` keeps `.env`, virtual environments, `tests/`, `specs/`, `scripts/` (manual
+  verification scripts), and real clients files out of the build context.
+- **Quality gates**: `ruff check`, `ruff format --check`, `mypy src` (strict), and
+  `mypy scripts/live_smoke.py` under the same strict settings, plus the default `pytest` suite,
+  which never calls a real provider.
 
 ## Implementation dependencies (build order)
 
@@ -486,14 +505,14 @@ tests/
 ├── support/assertions.py    # shared no-leak assertion helper (prompt, user, key, hash markers)
 ├── fixtures/{models.test.yaml, models.empty.yaml, models.bench.yaml, routing.test.yaml,
 │             clients.test.yaml, classification_eval.yaml, classification_eval.holdout.sha256}
-├── unit/{domain/, application/, infrastructure/, api/, test_layering.py}
+├── unit/{domain/, application/, infrastructure/, api/, test_layering.py, test_network_guard.py,
+│         test_live_smoke_guards.py}   # last file: offline guard tests for the manual script (A1)
 ├── integration/
 ├── contract/                # incl. OpenAI SDK compatibility test (in-process)
 ├── eval/                    # SC-004/SC-005 evaluation
-├── perf/                    # SC-009 benchmark (marker: perf)
-└── unit/test_live_smoke_guards.py  # offline tests of the manual script's safety guards (A1)
+└── perf/                    # SC-009 benchmark (marker: perf)
 scripts/
-└── live_smoke.py            # MANUAL free-tier verification; not a test; never in CI (A1, R24)
+└── live_smoke.py            # MANUAL free-tier verification; not a test; never in CI or the image (A1, R24)
 ```
 
 **Structure Decision**: a single project using the `src/` layout and one installable package,

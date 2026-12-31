@@ -85,7 +85,7 @@ implementation.
 **Purpose**: Turn the `uv init` scaffold into the planned project, with tooling and test
 safeguards.
 
-- [X] T001 Replace the `uv init` scaffold. In `pyproject.toml`, set `name = "intelliroute"`, `requires-python = ">=3.11"`, the description, and the `uv_build` module name `intelliroute`, and remove the `proj` script entry. Set `.python-version` to `3.11`. Delete `src/proj/__init__.py`. Outcome: `uv sync` succeeds on Python 3.11 (NFR-001, NFR-012).
+- [X] T001 Replace the `uv init` scaffold. In `pyproject.toml`, set `name = "intelliroute"`, `requires-python = ">=3.11"`, the description, and the `uv_build` module name `intelliroute`, and remove the `proj` script entry. Set `.python-version` to `3.11`. Delete `src/proj/__init__.py`. Outcome: `uv sync` succeeds on Python 3.11 (NFR-001, NFR-012). *Implementation note (owner decision during Phase 1)*: `.python-version` is `3.12`, because the project environment `proj_venv` was rebuilt on the installed Python 3.12. `requires-python = ">=3.11"` is unchanged, so NFR-001 still holds, and the container target stays `python:3.11-slim` (T077).
 - [X] T002 Add dependencies with uv (research R17): runtime `uv add fastapi "uvicorn[standard]" "pydantic>=2" pydantic-settings litellm pyyaml`, with an upper bound on LiteLLM's minor version; dev `uv add --dev pytest pytest-asyncio httpx ruff mypy types-PyYAML openai`. Commit the generated `uv.lock`. Outcome: `uv sync --frozen` reproduces the environment. Files: `pyproject.toml`, `uv.lock`. Depends on T001.
 - [X] T003 Configure tooling in `pyproject.toml`:
   - ruff: lint and format, line length 100, target py311.
@@ -100,7 +100,7 @@ safeguards.
   - an empty `docs/` directory, for T079–T081.
 
   Depends on T001.
-- [X] T005 [P] Update `.gitignore` to ignore `.env`, `config/clients*.yaml` except `!config/clients.example.yaml`, `.venv`, `.mypy_cache`, `.ruff_cache`, and `.pytest_cache`. Create `.env.example` with every variable from contracts/configuration.md §4: the `INTELLIROUTE_*` defaults (including `INTELLIROUTE_RETRY_COUNT=2`, `INTELLIROUTE_RETRY_BACKOFF_BASE_S=0.5`, `INTELLIROUTE_TOTAL_DEADLINE_S=60`, `INTELLIROUTE_MAX_REQUEST_BYTES=1048576`, `INTELLIROUTE_MAX_MESSAGES=256`, `INTELLIROUTE_MAX_IMAGES=0`, `INTELLIROUTE_LOG_QUEUE_CAPACITY=10000`), plus `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` left empty. Outcome: `git status` never shows `.env` or a real clients file (NFR-008).
+- [X] T005 [P] Update `.gitignore` to ignore `.env`, `config/clients*.yaml` except `!config/clients.example.yaml`, `.venv`, `.mypy_cache`, `.ruff_cache`, and `.pytest_cache`. Create `.env.example` with every variable from contracts/configuration.md §4: the `INTELLIROUTE_*` defaults (including `INTELLIROUTE_RETRY_COUNT=2`, `INTELLIROUTE_RETRY_BACKOFF_BASE_S=0.5`, `INTELLIROUTE_TOTAL_DEADLINE_S=60`, `INTELLIROUTE_MAX_REQUEST_BYTES=1048576`, `INTELLIROUTE_MAX_MESSAGES=256`, `INTELLIROUTE_MAX_IMAGES=0`, `INTELLIROUTE_LOG_QUEUE_CAPACITY=10000`), plus `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` left empty. Outcome: `git status` never shows `.env` or a real clients file (NFR-008). *(A1: T084 adds empty `GROQ_API_KEY` and `OPENROUTER_API_KEY`.)*
 - [X] T006 [P] Create `tests/conftest.py` with an autouse fixture (research R18). It patches `socket.socket.connect` to raise for any non-loopback address, and it unsets `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, and every `INTELLIROUTE_*` variable. Add `tests/unit/test_network_guard.py`, which proves that a connection to a public IP raises and loopback is allowed. Outcome: SC-010 and NFR-010 are enforced for the whole suite. Depends on T004.
 - [X] T007 [P] Create `tests/unit/test_layering.py`. It walks the modules under `src/intelliroute/` with `ast` and asserts the plan.md §Architecture dependency rule:
   - `domain` imports only the standard library and `intelliroute.domain`, and explicitly not `intelliroute.api`, `intelliroute.application`, or `intelliroute.infrastructure`;
@@ -123,7 +123,7 @@ factory with the health endpoint. Every later milestone needs these.
 
 ### Domain foundations
 
-- [X] T008 [P] Define the domain enums in `src/intelliroute/domain/types.py` as `enum.StrEnum`, using exactly the values in data-model.md §1: `Classification`, `Capability`, `Provider`, `AvailabilityReason`, `ExclusionReason`, `DecidingFactor`, `ExecutionStatus`, `ProviderErrorCategory`, `ProviderExecutionStatus`, `CredentialPolicy`, `MockBehaviorKind`. Keep the `ExclusionReason` members in evaluation order.
+- [X] T008 [P] Define the domain enums in `src/intelliroute/domain/types.py` as `enum.StrEnum`, using exactly the values in data-model.md §1: `Classification`, `Capability`, `Provider`, `AvailabilityReason`, `ExclusionReason`, `DecidingFactor`, `ExecutionStatus`, `ProviderErrorCategory`, `ProviderExecutionStatus`, `CredentialPolicy`, `MockBehaviorKind`. Keep the `ExclusionReason` members in evaluation order. *(A1: `Provider.GROQ`, `Provider.OPENROUTER`, and `BillingTier` are added by T084.)*
 - [X] T009 [P] Define frozen dataclasses for the configured entities in `src/intelliroute/domain/models.py`:
   - `ModelDefinition`, citing data-model.md `ModelDefinition.model_id`, `.provider`, `.provider_model`, `.capabilities`, `.context_window`, `.input_price_per_mtok`, `.output_price_per_mtok`, `.available`, `.availability_reason`, `.priorities`, `.allowed_policies`, `.timeout_s`, `.execution`;
   - `ExecutionTarget` and `MockBehavior` (the `ModelDefinition.execution` sub-fields), citing data-model.md §2.1 `MockBehavior.kind`, `MockBehavior.latency_ms` (≥ 0), `MockBehavior.fixed_content` (only with `fixed`), and `MockBehavior.retry_after_s` (≥ 0; only with `rate_limited`);
@@ -131,7 +131,7 @@ factory with the health endpoint. Every later milestone needs these.
   - `ClientContext(client_id, policies)` (data-model.md §2.3);
   - `RoutingRules`, citing data-model.md §2.4 `RoutingRules.moderate_min_tokens`, `.moderate_min_turns`, `.complex_min_tokens`, `.complex_min_turns`, `.long_context_min_tokens`, `.default_output_reserve_tokens`, `.reasoning_keywords`, `.extraction_keywords`, `.classification_capabilities`, and the §2.4 rules: `moderate_min_tokens < complex_min_tokens < long_context_min_tokens`, `moderate_min_turns < complex_min_turns`, and keyword lists of non-empty lowercase strings with no duplicates.
 
-  Use `Decimal` for prices. Mapping fields are frozen (for example with `types.MappingProxyType`). Depends on T008.
+  Use `Decimal` for prices. Mapping fields are frozen (for example with `types.MappingProxyType`). Depends on T008. *(A1: `ModelDefinition.billing` is added by T084.)*
 - [X] T010 [P] Define frozen dataclasses for the per-request entities in `src/intelliroute/domain/routing_types.py`:
   - `RoutingRequest`, citing data-model.md `RoutingRequest.requested_model`, `.user_texts`, `.all_text_chars`, `.message_count`, `.turn_count`, `.image_count`, `.has_tools`, `.structured_output_requested`, `.max_output_tokens`;
   - `ClassificationResult` (`.classification`, `.matched_rules`, `.estimated_input_tokens`);
@@ -229,7 +229,7 @@ factory with the health endpoint. Every later milestone needs these.
   - `RoutingFile`, mirroring the data-model.md §2.4 `RoutingRules` fields and enforcing their validation rules (`moderate_min_tokens < complex_min_tokens < long_context_min_tokens`, `moderate_min_turns < complex_min_turns`, keyword lists of non-empty lowercase strings with no duplicates), and citing data-model.md `RoutingFile.version`;
   - `ClientsFile` and `ClientConfig`, citing data-model.md `ClientsFile.version` and `ClientConfig.client_id`, `.key_sha256`, `.enabled`, `.policies`.
 
-  Implement the multi-field checks and the secret-pattern scan from data-model §3.2 and research R10. Makes T020 pass. Depends on T008, T020.
+  Implement the multi-field checks and the secret-pattern scan from data-model §3.2 and research R10. Makes T020 pass. Depends on T008, T020. *(A1: the Groq/OpenRouter, `provider_model` prefix, `billing`, and `free_only_policies` rules are added by T084.)*
 - [X] T022 Write `tests/unit/infrastructure/test_config_loader.py`:
   - the credential matrix from spec FR-010.4 and data-model §3.2: provider `required`/`optional`/undeclared/`mock` × variable set/unset/empty × model enabled/disabled, asserting either a startup failure that names the provider, model, and variable (never a value) or `availability_reason`;
   - client policies are checked against `ModelsFile.policies`;
@@ -573,7 +573,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   - a capability found only on a restricted model → 422 that doesn't reveal the model;
   - an authorized, capable, unavailable model → 503 `no_eligible_model`;
   - a context window exceeded on every model → 503 `no_eligible_model`;
-  - a client with no authorized models → 403;
+  - a client with no authorized models (`client-unassigned`, valid configuration per spec FR-010.7) → 403 `no_eligible_model` for `model: "auto"`, and 404 `model_not_found` (byte-identical to the unknown-model 404 apart from `request_id`) for an explicit model id. Neither request calls any executor;
   - `mock-timeout` → 504 after `retry_count + 1` attempts (default 3), within the total request deadline;
   - `mock-unstable` (always retryable) → 502 after retry exhaustion; `mock-unreachable` (connection error) → retried, then 502; `mock-ratelimited` with a `Retry-After` beyond the deadline → 502 with `attempts == 1`; `mock-slow` with a short per-attempt timeout → 504. Use short test timeouts and deadlines through `app_factory` overrides;
   - `mock-flaky` → 200 with `intelliroute.attempts == 2`;
@@ -644,12 +644,18 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   - an unknown extra request field is ignored and not forwarded (spy executor).
 
   Depends on T064.
-- [ ] T066 [P] [US1] Write `tests/contract/test_openapi_contract.py`. Load `specs/001-multi-llm-gateway-mvp/contracts/openapi.yaml` with PyYAML and assert that real responses from the chat, error, model-list, and health endpoints contain every `required` field with the declared enum values and nullability. No new dependency. Depends on T064.
+- [ ] T066 [P] [US1] Write `tests/contract/test_openapi_contract.py`. Load `specs/001-multi-llm-gateway-mvp/contracts/openapi.yaml` with PyYAML and assert that real responses from the chat, error, model-list, and health endpoints contain every `required` field with the declared enum values and nullability. Also check the reserved gateway namespace (spec FR-007.3):
+  - successful chat and model-list responses carry no top-level or per-entry field outside the contract's schema except `intelliroute`;
+  - every non-standard response header starts with `X-IntelliRoute-`;
+  - a request carrying a top-level `intelliroute` field is accepted, but the field isn't forwarded to the executor, and the response's `intelliroute` object contains only gateway-generated metadata.
+
+  No new dependency. Depends on T064.
 - [ ] T067 [P] [US1] Write `tests/contract/test_openai_sdk_compat.py` (SC-001a). Create an `openai.AsyncOpenAI(base_url="http://testserver/v1", api_key=<test key>, http_client=httpx.AsyncClient(transport=ASGITransport(app)))` and run `chat.completions.create(model="auto", ...)` and `models.list()`. Each documented error status must raise the SDK's standard exception class: `AuthenticationError` 401, `BadRequestError` 400, `NotFoundError` 404, `UnprocessableEntityError` 422, `PermissionDeniedError` 403, the generic `APIStatusError` for 413, and `InternalServerError` for 5xx. The traffic stays in-process. Depends on T064.
 - [ ] T068 [P] [US1] Define `ModelList` and `ModelInfo` in `src/intelliroute/api/schemas/models.py`, citing data-model.md `ModelInfo` fields, including (A1) `billing`; never `provider_model`, `api_key_env`, or `api_base`. Depends on T008, T084.
 - [ ] T069 [US1] Implement `GET /v1/models` (authenticated, spec FR-001.5) in `src/intelliroute/api/routes/models.py`, using `registry.authorized_for(client.policies)`. Register it in `api/app.py`. Depends on T057, T063 (the 401 error envelope), and T068.
 - [ ] T070 [P] [US1] Write `tests/integration/test_models_endpoint.py`:
   - only authorized models are listed, and the restricted count isn't exposed;
+  - `client-unassigned` (policies that match no model; spec FR-010.7) gets 200 with an empty `data` list;
   - entries include availability, priorities, and (A1) `billing`;
   - no credential references or provider strings appear;
   - 401 without a key.
@@ -718,13 +724,20 @@ package the app.
 
 - [ ] T073 Audit test coverage against the spec. Every acceptance scenario (US1–US6), every Edge Cases bullet, every FR-009.2 row (including 413), the four NFR-014 checks, and SC-002, SC-003, SC-005, SC-007, SC-008, and SC-010 must map to at least one automated test. Add a `# covers: US3-7, FR-009.2/404, …` comment to each test, and write the missing tests in the existing files under `tests/unit/`, `tests/integration/`, and `tests/contract/`. Outcome: no uncovered automatable acceptance criterion. Depends on T045, T062, T065–T067, T070–T072, T086.
 - [ ] T074 Validate error handling and authentication **manually**, against a running server (`uv run uvicorn intelliroute.main:app`), using quickstart scenarios S2, S8, S9, and S13–S19, **including S16b** (malformed JSON with no key, an invalid key, and a valid key: 401, 401, and 400 plus one `routing_decision` event, confirming authentication happens before JSON parsing, research R21). Fix any deviation from spec FR-001.8, FR-002, and FR-009. The automated suites (`tests/integration/test_errors.py`, `tests/integration/test_auth.py`) are already audited by T073 and run by T075, so they aren't repeated here (analysis finding D1). Depends on T073.
-- [ ] T075 Run the formatting, lint, and test gates over `src/intelliroute/` and `tests/`: `uv run ruff format .`, `uv run ruff check .`, `uv run mypy src` (strict), and `uv run pytest` (the full default suite, including the integration suites from T074's scope). Fix every finding. Outcome: all four exit 0. Depends on T073.
+- [ ] T075 Run the formatting, lint, and test gates over `src/intelliroute/`, `tests/`, and `scripts/`:
+  - `uv run ruff format .`;
+  - `uv run ruff check .`;
+  - `uv run mypy src` (strict);
+  - `uv run mypy scripts/live_smoke.py`, under the same strict `[tool.mypy]` settings, which aren't weakened or overridden for the script;
+  - `uv run pytest` (the full default suite, including the integration suites from T074's scope; it never executes the manual script's real provider path).
+
+  Fix every finding. Outcome: all five exit 0. Depends on T073, T087.
 - [ ] T076 [P] Create the performance benchmark (research R20, SC-009):
   - `tests/fixtures/models.bench.yaml`: 20 `echo` mock models with 0 ms latency, across 4 policies;
   - `tests/perf/bench_overhead.py` (marker `perf`): 1 Uvicorn worker on loopback, 50 closed-loop clients, 500 warm-up and 10,000 measured requests, 3 runs. Overhead is the **middleware-finalized** `overhead_ms` from the captured `routing_decision` records: request arrival to response prepared, minus the provider phase, excluding the record write (spec SC-009). It reports p50, p95, and p99 plus the hardware, and asserts the median-run p95 ≤ 50 ms with 0 errors.
 
   Depends on T064 and T071 (which verifies that `overhead_ms` is finalized correctly).
-- [ ] T077 [P] Create a multi-stage `Dockerfile` (builder: `uv sync --frozen --no-dev`; runtime: `python:3.11-slim`, non-root user, `uvicorn intelliroute.main:app`, `config/` mounted read-only) and a `.dockerignore` that excludes `.env`, `.venv`, `tests`, `specs`, and `config/clients*.yaml` except the example (NFR-013, plan.md §Dependency management). Depends on T064.
+- [ ] T077 [P] Create a multi-stage `Dockerfile` (builder: `uv sync --frozen --no-dev`; runtime: `python:3.11-slim`, non-root user, `uvicorn intelliroute.main:app`, `config/` mounted read-only) and a `.dockerignore` that excludes `.env`, `.venv`, `proj_venv`, `tests`, `specs`, `scripts/` (manual development verification scripts such as `scripts/live_smoke.py` never enter the build context or image), and `config/clients*.yaml` except the example (NFR-013, plan.md §Dependency management). Depends on T064.
 - [ ] T078 [P] Rewrite `README.md`:
   - what IntelliRoute does;
   - prerequisites;
@@ -774,19 +787,23 @@ package the app.
   7. **Synthetic prompts only**: a fixed built-in prompt (for example "Reply with the single word: pong."), `max_tokens` ≤ 16, no user-supplied prompt argument, and no `user` field.
   8. **Report**: one line per model with the model id, provider, HTTP status, `status` or error `code`, `attempts`, client-measured latency, `intelliroute.latency_ms`, and the request id. Response content is never printed. The exit code is 0 when every attempted model succeeded and 1 when any failed.
 
-  Add `tests/unit/test_live_smoke_guards.py`, which loads the script with `importlib` and verifies its safety guards **with no network access** (the autouse guard stays active, and the execution path is stubbed):
+  Structure the script so that **importing it never executes anything**: all work happens in `main(argv)`, called only under `if __name__ == "__main__":`. Provider calls go through one small injectable function (for example `send_request`), so tests can stub it.
+
+  Add `tests/unit/test_live_smoke_guards.py`. It may import or inspect the script with `importlib`, and does nothing else with it. It runs **with the existing autouse network guard and credential clearing fully active**; no marker, fixture, or monkeypatch may disable or bypass them. Any test that reaches the execution path replaces `send_request` (and nothing that weakens the guard) with an offline stub that records calls. It verifies:
+  - importing the module makes no call and prints nothing;
   - without `--confirm-live` it makes no call and exits 2;
   - with `CI=true` it refuses and exits 2;
   - from a models file with paid and free models, it selects only free, non-mock, available models, and the generated client holds only free-only policies;
   - a missing key yields `skipped`, and no key value appears in captured output;
-  - `--max-requests` is capped at 5, and `--delay-s` below 1 is rejected.
+  - `--max-requests` is capped at 5, and `--delay-s` below 1 is rejected;
+  - with the stub in place and every guard satisfied, at most the capped number of stubbed calls happen, each for a free model, and no real network access is attempted (the network guard would raise).
 
-  Add `scripts/` to `.dockerignore` when T077 runs. Outcome: `uv run pytest` passes without calling any provider; the script runs only when a developer invokes it explicitly. Depends on T064, T069, T085.
+  The script is never invoked by pytest, by any `pyproject.toml` setting or test command, or by any CI workflow; real provider execution happens only when a developer runs `uv run python scripts/live_smoke.py --confirm-live` by hand. Its Docker exclusion is part of T077, and its strict type check is part of T075. Outcome: `uv run pytest` passes without any real provider call. Depends on T064, T069, T085.
 - [ ] T082 Run the full quickstart validation (`specs/001-multi-llm-gateway-mvp/quickstart.md` §1–6): install, the automated gates, local run with S1–S19 (including S16b, the malformed-JSON authentication-order check), the Docker check, `uv run pytest tests/eval -s`, and `uv run pytest -m perf -s` on reference hardware.
 
   **Manual routing-explanation review (SC-006; analysis finding G5)**: pick 10 routed requests from the evaluation dataset that cover all four classifications, at least one cost tie-break, one identifier tie-break, one explicit request, and one request where models were excluded. A reviewer who has not read the code confirms, from each `intelliroute.routing_reason` alone, why that model was selected. Record each sample's request id, reason, and verdict. The criterion passes only if all 10 are confirmed.
 
-  Record the results (SC-001b, SC-004, SC-006, SC-009) in the pull request description. Depends on T074–T081.
+  Record the results (SC-001b, SC-004, SC-006, SC-009) in the pull request description. Depends on T074–T081, T087.
 - [ ] T083 Do the pre-merge constitution compliance review of the branch diff against `main`, and record the outcome in `specs/001-multi-llm-gateway-mvp/checklists/gateway.md`:
   - no secrets, `.env`, real clients file, or usable API key in the diff;
   - the layering test passes, including the `intelliroute.api` prohibitions;
@@ -794,7 +811,7 @@ package the app.
   - the approved deviations D-1 to D-4 in plan.md Complexity Tracking are still within their stated conditions;
   - Principle V phased-adoption conditions 1–3 are met (condition 4 is enforced up front by Pre-Implementation Gate G1, not by this task);
   - (A1) no shipped configuration lets a free-only policy reach a paid model; every `provider_model` has its provider's prefix;
-  - (A1) no automated test calls a real provider: every test runs under the network guard, no test marker or fixture bypasses it, and `scripts/live_smoke.py` isn't referenced from `tests/`, `pyproject.toml`, or any CI configuration;
+  - (A1) no automated test calls a real provider: every test runs under the autouse network guard and credential clearing, and no test marker, fixture, or monkeypatch disables or bypasses them. The only test that touches `scripts/live_smoke.py` is `tests/unit/test_live_smoke_guards.py`, which only imports or inspects it with `importlib` and exercises the execution path through the stubbed `send_request`. Importing the script executes nothing. The script isn't invoked from pytest, any `pyproject.toml` setting or test command, or any CI workflow, and it's excluded from the Docker build context (T077);
   - (A1, spec FR-010.6) a review of `src/` finds **no hardcoded provider prices, quotas, or rate limits**:
     - model prices come only from model configuration (`pricing`);
     - availability is determined at startup only from configuration and credentials;
@@ -848,9 +865,11 @@ Phase 1 Setup (M1a)
   execution tasks use the amended `Provider` enum and `ModelDefinition.billing`.
 - T051 and T068 depend on T084. T080 depends on T085.
 - T086 [US4] runs with the other Phase 6 tests (after T064, T069, T084). T073 depends on it.
-- T087 (Phase 7) writes the manual script `scripts/live_smoke.py` and its mocked guard tests,
-  after T064, T069, and T085. Nothing depends on it. T082 and CI never run the script; a
-  developer runs it by hand.
+- T087 (Phase 7) writes the manual script `scripts/live_smoke.py` and its offline guard tests,
+  after T064, T069, and T085. T075 depends on it, because the strict type check and the full
+  default suite cover the script and its guard tests, and so does T082. Neither T082 nor CI
+  ever **runs** the script; only a developer runs it, by hand.
+- T077's `.dockerignore` excludes `scripts/`, so T077 and T087 don't need to be ordered.
 
 ---
 
@@ -863,7 +882,7 @@ Phase 1 Setup (M1a)
 - **Phase 4**: tests T037, T038, and T039 together; then T041, T042, and T043 together.
 - **Phase 5**: tests T046–T049 together; then T050, T051, and T053 together.
 - **Phase 6**: T054, T055, T058, T059, T062, and T068 can all start once their dependencies are done; after T064, the test tasks T065, T066, T067, T071, T072, and (A1) T086 run together.
-- **Phase 7**: T076–T081 and (A1) T087 run in parallel.
+- **Phase 7**: T073 first; (A1) T087 alongside T073, or right after it; then T074 and T075 (T075 needs T087); T076–T081 run in parallel with them.
 
 ## Parallel Example: Milestone 4 (US3 Routing Engine)
 

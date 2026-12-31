@@ -465,8 +465,10 @@ confirm that each produces exactly one structured routing record with all requir
 - **Empty registry (zero models configured), or every model unavailable**: the gateway starts if
   the configuration is otherwise valid; `/health` reports `degraded`; every authenticated, valid
   chat request gets HTTP 503 `no_available_models`, regardless of the capabilities it needs.
-- **Caller authorized for no models at all**: HTTP 403 `no_eligible_model`, without naming or
-  counting any models.
+- **Caller authorized for no models at all** (valid configuration, FR-010.7): automatic routing
+  gets HTTP 403 `no_eligible_model`, without naming or counting any models. An explicit model
+  request gets 404 `model_not_found`, and `GET /v1/models` returns an empty list. The request
+  fails closed and is never routed to a model the caller isn't authorized for.
 - **Optional provider credentials missing for a configured model**: that model is unavailable
   (reason `credentials_missing`), and the exclusion is reported in routing metadata rather than as
   an unhandled failure at execution time.
@@ -511,9 +513,10 @@ confirm that each produces exactly one structured routing record with all requir
   number of configured and available models, without model identifiers.
 - **FR-001.5**: System MUST provide an authenticated model-list endpoint (`GET /v1/models`) that
   returns only the models the caller is authorized to use, with each model's public identifier,
-  provider, capabilities, context window, prices, availability, and routing priorities. It MUST
-  NOT return or count restricted models, and MUST NOT return credential references, provider
-  endpoints, or provider model strings.
+  provider, capabilities, context window, prices, billing tier (FR-010.5), availability, and
+  routing priorities. It MUST NOT return or count restricted models, and MUST NOT return
+  credential references, provider endpoints, or provider model strings. A caller authorized for
+  no model gets an empty list.
 - **FR-001.6**: The supported request parameter set is: `model`, `messages`, `temperature`,
   `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `n` (only the value 1), `seed`,
   `user`, `presence_penalty`, `frequency_penalty`, `response_format`, `tools`, `tool_choice`, and
@@ -771,6 +774,19 @@ confirm that each produces exactly one structured routing record with all requir
 
   Standard OpenAI-compatible fields MUST NOT be changed or removed, so existing
   OpenAI-compatible clients keep working without changes.
+
+  **Reserved gateway namespace** (collision avoidance): the response body field `intelliroute`
+  (on chat completions, and on each model entry of `GET /v1/models`) and every HTTP header named
+  `X-IntelliRoute-*` are reserved and owned by the gateway.
+  - All gateway additions MUST live only under these names. No other non-standard field or
+    header may be added to an OpenAI-compatible response.
+  - The gateway MUST NOT copy provider- or client-supplied values into these names; their
+    contents are set only by the gateway.
+  - A request field named `intelliroute` is treated like any other unsupported field: ignored
+    and not forwarded (FR-001.6).
+  - The compatibility baseline (FR-001.7, contracts/openapi.yaml) defines no standard field or
+    header with these names. If a later OpenAI revision introduced one, adopting it would be a
+    compatibility change, made through a spec amendment, not a silent rename.
 - **FR-007.4**: Routing metadata MUST NOT contain prompt content, response content, API keys,
   provider credentials, or the client-supplied `user` value (FR-001.9).
 - **FR-007.5**: MVP observability scope:
@@ -908,6 +924,13 @@ confirm that each produces exactly one structured routing record with all requir
   credentials (FR-010.4), and provider rate limits are handled only reactively, as retryable
   429 responses honoring `Retry-After` (FR-009.4). Free-tier quotas change over time and are the
   operator's responsibility to configure around.
+- **FR-010.7**: Policies that no model allows, and clients whose policies match no configured
+  model, are **valid configuration**: startup succeeds, and no warning is required. Only a policy
+  that a model or client references without it being declared under `policies` is invalid
+  (contracts/configuration.md §1, §3). At request time such clients fail closed under the
+  existing rules (FR-005.2 step 1, FR-009.2): 403 `no_eligible_model` for automatic routing,
+  404 `model_not_found` for an explicitly requested model, and an empty `GET /v1/models` list.
+  They are never routed to a model their policies don't allow (constitution Principle II).
 
 ### Non-Functional Requirements
 
@@ -1052,6 +1075,11 @@ listed here for traceability and refined in the implementation plan.
     load. Results on other hardware are informational.
   - **Pass**: in the median run, p95 overhead ≤ 50 ms with 0 failed requests. p50 and p99 are
     also reported.
+  - **Concurrency expectation**: this benchmark's load (50 concurrent closed-loop clients on one
+    worker, with 0 failed requests) is the MVP's only concurrency target. No other concurrency
+    or throughput target applies to the MVP. Correct behavior under concurrency is otherwise
+    covered by the per-request guarantees: async request handling (NFR-004), request-scoped
+    context and records (NFR-011, FR-007.1), and immutable configuration after startup.
 - **SC-010**: The full automated test suite passes with every provider credential environment
   variable unset and all non-loopback network connections blocked. 0 requests are sent to any paid
   or external provider.

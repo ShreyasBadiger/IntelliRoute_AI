@@ -5,7 +5,9 @@ info:
   description: |
     OpenAI-compatible chat completion gateway with deterministic, explainable model routing.
     Standard OpenAI fields are never altered or removed; IntelliRoute additions live under the
-    `intelliroute` object and `X-IntelliRoute-*` headers only.
+    `intelliroute` object and `X-IntelliRoute-*` headers only. Both names are reserved for the
+    gateway (spec FR-007.3): their contents are set only by the gateway, never copied from a
+    provider or client, and no other non-standard field or header is added.
 
     Compatibility scope (spec FR-001.7): non-streaming OpenAI Chat Completions, model list, and
     error envelope, limited to the fields defined here; baseline = OpenAI public API reference
@@ -58,13 +60,15 @@ paths:
         '502': { $ref: '#/components/responses/ProviderError' }
         '503': { $ref: '#/components/responses/NoEligibleModel' }
         '504': { $ref: '#/components/responses/ProviderTimeout' }
+        '500': { $ref: '#/components/responses/InternalError' }
 
   /v1/models:
     get:
       operationId: listModels
       summary: List registry models the caller is permitted to use
       description: |
-        Returns only models whose allowed policies intersect the caller's granted policies.
+        Returns only models whose allowed policies intersect the caller's granted policies; a
+        caller authorized for no model gets an empty `data` list (spec FR-010.7).
         Never includes credential references or provider endpoints.
       responses:
         '200':
@@ -75,6 +79,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ModelList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '500': { $ref: '#/components/responses/InternalError' }
 
   /health:
     get:
@@ -188,6 +193,12 @@ components:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
     ProviderTimeout:
       description: Provider did not respond within the timeout on the final attempt.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    InternalError:
+      description: Unexpected internal failure (spec FR-009.2, `internal_error`). No stack traces or internal details.
+      headers: { X-IntelliRoute-Request-Id: { $ref: '#/components/headers/RequestId' } }
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }

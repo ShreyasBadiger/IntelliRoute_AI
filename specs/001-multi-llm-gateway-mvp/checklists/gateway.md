@@ -64,7 +64,7 @@ requirements are *written*, not how the system behaves.
 - [x] CHK035 - Is the "OpenAI-compatible" baseline pinned to a specific reference (a version or a dated API snapshot), so that compatibility can be checked? [Ambiguity, Spec §FR-001.1, §FR-008.1]
 - [x] CHK036 - Are the required response fields (`id`, `object`, `created`, `model`, `choices`, `usage`) and their nullability fully specified? [Completeness, Spec §FR-008.1]
 - [x] CHK037 - Is it specified that error responses follow the OpenAI error envelope well enough for standard SDKs to raise the expected exception types by status code? [Clarity, Spec §FR-009.1]
-- [ ] CHK038 - Are requirements stated that the `intelliroute` extension field and `X-IntelliRoute-*` headers must not collide with current or reserved OpenAI fields? [Gap, Spec §FR-007.3]
+- [x] CHK038 - Are requirements stated that the `intelliroute` extension field and `X-IntelliRoute-*` headers must not collide with current or reserved OpenAI fields? [Gap, Spec §FR-007.3]
 - [x] CHK039 - Are pass-through requirements for tool calls and image content specified both for requests and for responses (including assistant messages with tool calls and null content)? [Completeness, Spec §FR-008.3]
 
 ## Authentication Requirements
@@ -78,7 +78,7 @@ requirements are *written*, not how the system behaves.
 
 - [x] CHK044 - Is a validation rule specified for every required registry field (FR-003.1), with the resulting startup error described? [Completeness, Spec §FR-003.1, §US4-3]
 - [x] CHK045 - Is the effect of each availability source (disabled in config versus missing credentials) on routing and on the health endpoint specified? [Coverage, Spec §Edge Cases, Plan R15]
-- [ ] CHK046 - Is it specified whether a client with policies that match no model, or a policy declared but unused, is valid configuration? [Edge Case, Gap, contracts/configuration.md §3]
+- [x] CHK046 - Is it specified whether a client with policies that match no model, or a policy declared but unused, is valid configuration? [Edge Case, Gap, contracts/configuration.md §3]
 
 ## Request Classification Requirements
 
@@ -115,7 +115,7 @@ requirements are *written*, not how the system behaves.
 - [x] CHK065 - Is "no real provider credentials and no outbound network access to providers" stated in measurable form for the automated test suite? [Measurability, Spec §SC-010, §NFR-010]
 - [x] CHK066 - Is the mock provider's required behavior set (success, timeout, failure, transient-then-success, missing usage, malformed) specified, so every error path can be tested? [Completeness, Spec §FR-006.2]
 - [x] CHK067 - Are logging requirements (fields that are always present, the event per request, and the request-id correlation) specified precisely enough to test? [Clarity, Spec §NFR-011, §FR-007.2]
-- [ ] CHK068 - Are concurrency expectations (the number of simultaneous requests the MVP must handle correctly) stated outside the single performance criterion? [Gap, Spec §SC-009]
+- [x] CHK068 - Are concurrency expectations (the number of simultaneous requests the MVP must handle correctly) stated outside the single performance criterion? [Gap, Spec §SC-009]
 
 ## MVP Scope Boundaries, Dependencies & Assumptions
 
@@ -344,3 +344,33 @@ verification of A1 happens in T084–T087 and T083, not here.
 
 The constitution is unchanged (v1.1.0). Total: 78 of 81 checked; CHK038, CHK046, and CHK068
 remain open and don't block implementation.
+
+## Review Pass 7 (final consistency remediation; owner decisions on CHK038, CHK046, CHK068)
+
+The project owner approved decisions for the last three open items. Each is now explicit,
+consistent across artifacts, and verifiable by a task, so each is marked `[x]`. None conflicts
+with the constitution.
+
+- **CHK038**: spec FR-007.3, "Reserved gateway namespace":
+  - `intelliroute` (response body, and model-list entries) and `X-IntelliRoute-*` headers are
+    gateway-owned, and every gateway addition lives only there;
+  - their contents are never copied from a provider or client, and a request field named
+    `intelliroute` is ignored and not forwarded;
+  - the compatibility baseline defines no standard field with these names, and adopting one in
+    future would need a spec amendment.
+
+  Mirrored in the openapi.yaml `info.description`. Verified by T066 (only `intelliroute` beyond
+  the contract schema; only `X-IntelliRoute-*` non-standard headers; a client-sent `intelliroute`
+  isn't forwarded).
+- **CHK046**: spec FR-010.7 and the Edge Cases bullet, contracts/configuration.md §3 ("Valid by
+  design"), data-model §3.4, and openapi `/v1/models`. Unused policies and clients whose policies
+  match no model are valid. At request time they fail closed: 403 `no_eligible_model` for auto, 404
+  `model_not_found` for an explicit model, and an empty model list. There's no fallback
+  (constitution Principle II). Verified by T022 (completed: the fixture with `client-unassigned`
+  and the unused `unassigned` policy loads), T062 (403 and 404), and T070 (empty list).
+- **CHK068**: spec SC-009 "Concurrency expectation": the SC-009 load (50 concurrent closed-loop
+  clients, one worker, 0 failed requests) is the MVP's only concurrency target, and no additional
+  target is introduced. Verified by T076 (the benchmark).
+
+Total: **81 of 81 checked**. Implementation-dependent verification remains with the referenced
+tasks and the pre-merge review (T083).

@@ -248,6 +248,11 @@ The following must hold:
 - `key_sha256` matches `^[0-9a-f]{64}$`.
 - Every policy is declared in `models.yaml`.
 
+**Valid by design** (spec FR-010.7): a declared policy that no model allows, and a client whose
+policies match no configured model, both load without error. At request time such a client fails
+closed: 403 `no_eligible_model` for `model: "auto"`, 404 `model_not_found` for an explicit model,
+and an empty `GET /v1/models` list. It is never routed to an unauthorized model.
+
 **Key strength** (spec FR-002.5): every key MUST carry at least 128 bits from a cryptographically
 secure generator. The command below produces 256 bits:
 `python -c "import secrets,hashlib;k='ir_'+secrets.token_urlsafe(32);print(k);print(hashlib.sha256(k.encode()).hexdigest())"`.
