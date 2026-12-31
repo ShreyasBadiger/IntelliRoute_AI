@@ -1,0 +1,860 @@
+# Feature Specification: Intelligent Multi-LLM Gateway MVP
+
+**Feature Branch**: `001-multi-llm-gateway-mvp`
+
+**Created**: 2026-12-31
+
+**Status**: Draft
+
+**Input**: User description: "Feature: Intelligent Multi-LLM Gateway MVP — Build the first functional
+version of IntelliRoute AI, an intelligent multi-LLM gateway that automatically selects the most
+appropriate language model for each incoming request (unified OpenAI-compatible chat API, API-key
+authentication, configurable model registry, rule-based request classification, eligibility
+filtering, deterministic explainable model selection, multi-provider execution, routing metadata,
+structured errors, unit and integration tests)."
+
+## Feature Overview
+
+IntelliRoute AI gives client applications a single chat-completion endpoint in place of many
+separate LLM provider integrations. For each request, the gateway authenticates the caller,
+classifies the request, filters the registered models down to those that are eligible, picks one
+deterministically, runs the request against that model's provider, and returns the provider's
+answer in the widely adopted OpenAI-compatible format, along with an explanation of why that model
+was chosen.
+
+### Business Objectives
+
+- **BO-1**: Let application teams use multiple LLM providers through one interface without
+  managing provider credentials, SDKs, or model selection themselves.
+- **BO-2**: Route each request to a model that fits its complexity and required capabilities,
+  avoiding over-use of expensive models for simple requests.
+- **BO-3**: Give platform owners central, configuration-driven control over which models exist,
+  their priority, and which callers may use them.
+- **BO-4**: Make every routing decision explainable and auditable, as a foundation for future
+  cost-, latency-, and quality-aware routing.
+
+## Clarifications
+
+### Session 2026-12-31
+
+- Q: How is routing priority defined in the model registry? → A: Each model has a priority for
+  each classification it is suitable for. A model with no priority for a classification is not
+  eligible for that classification.
+- Q: How should routing metadata be returned to clients on successful responses? → A: Both. Key
+  values go in response headers, and the full routing decision goes in an extra `intelliroute`
+  field in the response body.
+- Q: How should client API keys be stored in configuration? → A: Only a SHA-256 hash of each key
+  is configured. Incoming keys are hashed and compared in constant time.
+- Q: Should the gateway retry the same model after a temporary provider failure? → A: At most 1
+  retry on the same model, only for temporary errors (timeout, rate limit, provider 5xx). The
+  retry count is configurable from 0 to 2. The gateway never switches to another model or
+  provider.
+- Q: Which special request features does the MVP support end to end? → A: Text and structured
+  output are fully supported. Tool definitions and images are detected for routing (only models
+  with `tool_calling` / `vision` are eligible) and passed through to the provider unchanged.
+  Tool-call responses are returned without processing; the gateway never runs tools itself.
+
+### Session 2026-12-31 (checklist conflict resolution)
+
+- Q: What is returned when the registry is empty or no model is available? → A: HTTP 503 with
+  code `no_available_models`. HTTP 422 `unsupported_capability` is reserved for authenticated
+  requests whose required capabilities can't be satisfied by the configured models the caller is
+  authorized to use.
+- Q: What happens when a client explicitly requests a model that doesn't exist? → A: HTTP 404
+  `model_not_found`. A model the caller isn't authorized to use gets the identical response, and no
+  client-facing response reveals that restricted models exist or how many there are.
+- Q: What observability does the MVP require, given constitution Principle V? → A: Mandatory:
+  structured logging, request identifiers, routing-decision metadata, execution latency, and
+  provider execution status. Prometheus and Langfuse are deferred to a later development phase
+  under the phased-adoption clause of constitution v1.1.0 Principle V (amendment approved
+  2026-12-31; see [constitution-amendment-proposal.md](./constitution-amendment-proposal.md)).
+  Production observability remains a long-term requirement: metrics and tracing must be
+  delivered before any production deployment.
+- Q: How are missing provider credentials handled? → A: Invalid configuration fails validation.
+  Each provider's credentials are declared `required` or `optional` (default `optional`). A
+  missing *required* credential fails startup. A missing *optional* credential makes the affected
+  models unavailable. Mock providers never need credentials.
+
+### Session 2026-12-31 (owner confirmation of HTTP error semantics)
+
+- Q: What does each routing-failure status mean? → A: Confirmed by the project owner:
+  - **503 `no_available_models`**: no models are configured, or none is available.
+  - **422 `unsupported_capability`**: no configured model the caller is authorized to use
+    supports the required capability.
+  - **503 `no_eligible_model`**: authorized models support the required capability, but none is
+    currently eligible to serve the request. Within the approved FR-005.2 pipeline, "not
+    currently eligible" means unavailable, not configured for the request's classification, or
+    too small a context window.
+  - **403 `no_eligible_model`**: during automatic routing, the caller is not authorized to use
+    any model.
+  - **404 `model_not_found`**: an explicitly requested model doesn't exist, or its existence
+    must not be disclosed to this caller.
+
+## User Scenarios & Testing *(mandatory)*
+
+**Actors**
+
+- **Client Application Developer**: integrates an application with the gateway and sends chat
+  requests using an issued API key.
+- **Platform Administrator**: registers and maintains models, routing priorities, usage policies,
+  and API keys through configuration.
+- **Platform Operator**: monitors gateway behavior and investigates routing decisions and failures.
+
+### User Story 1 - Send a chat request through the unified gateway (Priority: P1)
+
+A client application developer sends a standard OpenAI-compatible chat-completion request to the
+gateway with a valid API key and asks for automatic routing. The gateway picks a suitable model,
+runs the request, and returns the model's reply in the same response format the developer would
+get from an OpenAI-compatible service, plus routing details.
+
+**Why this priority**: This is the core value of the product. Without a working end-to-end path,
+no other capability matters.
+
+**Independent Test**: Configure one model that uses a mocked provider, send a valid authenticated
+request, and confirm that a well-formed OpenAI-compatible response comes back with routing details.
+
+**Acceptance Scenarios**:
+
+1. **Given** a valid API key and at least one available, eligible model, **When** the client sends
+   a well-formed chat request asking for automatic routing, **Then** the gateway returns a success
+   response in OpenAI-compatible chat-completion format containing the model's reply.
+2. **Given** a successful request, **When** the response is returned, **Then** the `intelliroute`
+   body field includes a unique request identifier, the selected model, the provider, the request
+   classification, and a human-readable routing reason, and the matching `X-IntelliRoute-*`
+   headers are present.
+3. **Given** a successful request where the provider reports token usage, **When** the response is
+   returned, **Then** the prompt, completion, and total token counts are included.
+4. **Given** a client that names a specific registered model instead of asking for automatic
+   routing, **When** that model is available and the caller is allowed to use it, **Then** the
+   gateway runs the request on that exact model and states in the routing reason that the client
+   requested it.
+
+---
+
+### User Story 2 - Protect the gateway with API key authentication (Priority: P1)
+
+The platform administrator issues API keys to client applications. The gateway accepts only
+requests with a valid key and rejects all others before any classification, routing, or provider
+call happens.
+
+**Why this priority**: The constitution makes security non-negotiable (Principle II). The gateway
+must not expose provider access to unauthenticated callers, even in an MVP.
+
+**Independent Test**: Send requests with no key, a malformed key, a revoked or unknown key, and a
+valid key. Confirm that only the valid key reaches routing and that no provider is called for the
+others.
+
+**Acceptance Scenarios**:
+
+1. **Given** a request without an API key, **When** it reaches the gateway, **Then** the gateway
+   rejects it with an authentication error and calls no provider.
+2. **Given** a request with an unknown or disabled API key, **When** it reaches the gateway,
+   **Then** the gateway rejects it with an authentication error and calls no provider.
+3. **Given** any rejected request, **When** the rejection is logged, **Then** the log contains no
+   part of the submitted key or its hash and contains no prompt content.
+4. **Given** a configured key hash, **When** a request presents the matching plaintext key,
+   **Then** the request is authenticated as the associated client.
+
+---
+
+### User Story 3 - Route each request to the most appropriate eligible model (Priority: P1)
+
+When a client asks for automatic routing, the gateway classifies the request as simple, moderate,
+complex reasoning, or structured extraction. It works out which capabilities the request needs,
+keeps only the models that are available, have those capabilities, have a large enough context
+window, and are allowed for this caller's usage policies, and then picks one model using a fixed,
+deterministic ordering. The decision is explained in plain language.
+
+**Why this priority**: Intelligent selection is what sets IntelliRoute apart from a simple proxy.
+
+**Independent Test**: Load a registry of several mocked models with different capabilities,
+priorities, availability, and policies. Send representative requests of each classification and
+confirm that the selected model and routing reason match the expected outcome every time.
+
+**Acceptance Scenarios**:
+
+1. **Given** a single user message with no reasoning or extraction keywords, no structured-output
+   setting, no tools or images, and an estimated input below the moderate threshold (default 300
+   tokens), **When** it is classified, **Then** it is labeled *simple*.
+2. **Given** a request that explicitly asks for structured output (for example, a JSON response
+   format or a schema/extraction instruction), **When** it is classified, **Then** it is labeled
+   *structured extraction* and only models with the structured-output capability are considered.
+3. **Given** a request without a structured-output signal whose user messages contain a configured
+   reasoning keyword (for example "analyze", "compare", "step by step", or "prove"), **or** whose
+   estimated input is at least the complex threshold (default 2,000 tokens), **or** which has at
+   least the complex turn threshold (default 8 user messages), **When** it is classified, **Then**
+   it is labeled *complex reasoning*.
+4. **Given** a request that matches no complex or structured rule but has an estimated input of at
+   least 300 tokens, at least 3 user messages, tool definitions, or image content, **When** it is
+   classified, **Then** it is labeled *moderate*.
+5. **Given** a system or developer message containing a reasoning keyword and a user message
+   without one, **When** the request is classified, **Then** the keyword in the system or
+   developer message does not affect the classification.
+6. **Given** several eligible models, **When** the gateway selects one, **Then** it picks the
+   model with the highest configured routing priority for the request's classification. Ties are
+   broken first by lower estimated cost and then by model identifier in alphabetical order.
+7. **Given** the same request, the same caller, and the same configuration, **When** the request
+   is routed repeatedly, or the models are listed in a different order in the configuration file,
+   **Then** the same model is selected every time.
+8. **Given** a model that is marked unavailable, **When** routing runs, **Then** that model is
+   never selected.
+9. **Given** a model whose allowed usage policies do not include any policy granted to the
+   caller's API key, **When** routing runs, **Then** that model is never selected and is not
+   mentioned or counted in any client-facing response.
+10. **Given** a request whose estimated input plus reserved output exceeds a model's context
+    window, **When** routing runs, **Then** that model is excluded.
+11. **Given** any routing decision, **When** the routing reason is inspected, **Then** it states
+    the classification, the capabilities required, how many authorized candidates were considered
+    and excluded (with the reason category for each exclusion), and why the selected model won.
+12. **Given** a model that has no routing priority for the request's classification, **When**
+    routing runs, **Then** that model is excluded with the reason "not configured for
+    classification".
+
+---
+
+### User Story 4 - Manage models through configuration (Priority: P2)
+
+The platform administrator adds, changes, disables, or reprioritizes models by editing
+configuration, without changing the gateway's routing logic. Invalid configuration is caught
+before the gateway starts serving traffic.
+
+**Why this priority**: Configuration-driven control is required by the constitution
+(Principle I), but the end-to-end path (P1 stories) has to exist before it is useful.
+
+**Independent Test**: Start the gateway with configuration A and observe its routing. Change only
+the configuration (for example, add a model or swap priorities), restart, and observe the changed
+routing without any code change. Separately, start with a deliberately invalid configuration and
+confirm the gateway refuses to start and reports the problem.
+
+**Acceptance Scenarios**:
+
+1. **Given** a new model entry added to configuration, **When** the gateway restarts, **Then**
+   the model can be selected by routing with no code change.
+2. **Given** a model entry marked unavailable in configuration, **When** the gateway restarts,
+   **Then** routing no longer selects it.
+3. **Given** a configuration with a missing required field, a duplicate model identifier, a
+   negative price, a non-positive context window, an unknown capability or provider, or a routing
+   priority for an unknown classification,
+   **When** the gateway starts, **Then** startup fails with an error that names the offending
+   model entry and field.
+4. **Given** model configuration that references provider credentials, **When** the configuration
+   is loaded, **Then** the credentials are read from the environment or a secret store and never
+   from literal values in the model configuration.
+5. **Given** a provider whose credentials are declared `required` and an enabled model of that
+   provider whose credential environment variable is unset or empty, **When** the gateway starts,
+   **Then** startup fails with an error naming the provider, the model, and the variable name
+   (never a value).
+6. **Given** a provider whose credentials are declared `optional` (or not declared) and a missing
+   credential, **When** the gateway starts, **Then** startup succeeds and the affected models are
+   unavailable with reason `credentials_missing`.
+7. **Given** a configuration containing only mock-provider models and no provider credentials in
+   the environment, **When** the gateway starts, **Then** startup succeeds and every enabled mock
+   model is available.
+
+---
+
+### User Story 5 - Receive structured, meaningful errors (Priority: P2)
+
+When something goes wrong, the client developer gets a consistent, machine-readable error that
+says what happened and whether retrying might help. Internal details and secrets are never exposed.
+
+**Why this priority**: Predictable errors make integration easier and are required for
+resilience (constitution Principle IV).
+
+**Independent Test**: Trigger each error scenario in FR-009.2 (invalid key, invalid request,
+unknown model, unsupported capability, no authorized model, no eligible model, no available
+models, provider timeout, provider failure) using mocked providers, and confirm the HTTP status,
+error code, and message for each.
+
+**Acceptance Scenarios**:
+
+1. **Given** a malformed request (for example, missing messages, an empty message list, or an
+   invalid role), **When** it is submitted, **Then** the gateway returns an invalid-request error
+   that identifies the offending field.
+2. **Given** a request that needs a capability (or combination of capabilities) that no configured
+   model the caller is authorized to use supports, **When** it is routed, **Then** the gateway
+   returns HTTP 422 `unsupported_capability` naming the required capabilities that can't be
+   satisfied.
+3. **Given** authorized models that support the required capabilities but are all excluded
+   (unavailable, not configured for the classification, or too small a context window), **When**
+   the request is routed, **Then** the gateway returns HTTP 503 `no_eligible_model`, summarizing
+   the exclusion reasons and counting only models the caller is authorized to use.
+4. **Given** a registry with no models, or with no available models, **When** an authenticated,
+   valid request is routed, **Then** the gateway returns HTTP 503 `no_available_models`.
+5. **Given** a request that explicitly names a model that doesn't exist, or one the caller isn't
+   authorized to use, **When** it is routed, **Then** the gateway returns HTTP 404
+   `model_not_found`, and the two responses are identical apart from the request identifier.
+6. **Given** a provider that does not respond within the configured timeout on every attempt,
+   **When** the request is executed, **Then** the gateway retries the same model up to the
+   configured retry count, then returns a provider-timeout error, and never tries another model
+   or provider.
+7. **Given** a provider that returns a non-temporary error (for example, a 4xx error), **When**
+   the request is executed, **Then** the gateway does not retry and returns a provider-execution
+   error without passing on the provider's raw internal details or credentials.
+8. **Given** a provider that fails once with a temporary error and then succeeds, **When** the
+   request is executed with the default retry count of 1, **Then** the client receives a
+   successful response and the routing metadata records 2 attempts.
+9. **Given** any error response, **When** it is returned, **Then** it follows an OpenAI-compatible
+   error structure with an error type, a human-readable message, and the request identifier.
+
+---
+
+### User Story 6 - Inspect routing metadata for every request (Priority: P3)
+
+The platform operator can see, for every request (successful or failed), the request identifier,
+selected model, provider, classification, routing reason, execution latency, token usage when
+available, and final execution status, so they can troubleshoot and audit routing.
+
+**Why this priority**: Operational visibility is essential (constitution Principle V), but it
+builds on the routing and error flows above.
+
+**Independent Test**: Send a mix of successful and failing requests through mocked providers and
+confirm that each produces exactly one structured routing record with all required fields.
+
+**Acceptance Scenarios**:
+
+1. **Given** any request that passes authentication, **When** processing completes, **Then**
+   exactly one structured routing record is emitted with all required metadata fields.
+2. **Given** a request that fails before a model is selected, **When** the routing record is
+   emitted, **Then** the selected model and provider are recorded as empty and the status reflects
+   the failure category.
+3. **Given** any routing record, **When** it is inspected, **Then** it contains no API key, no
+   provider credential, and no prompt or response content.
+
+---
+
+### Edge Cases
+
+- **Empty or whitespace-only user content**: rejected as an invalid request.
+- **Request exceeding every authorized model's context window**: HTTP 503 `no_eligible_model`,
+  naming the context-window exclusion.
+- **Client asks for a specific model that is unknown or not authorized for the caller**: HTTP 404
+  `model_not_found`, with identical responses for both cases. If the model is authorized but
+  unavailable or too small for the request: HTTP 503 `no_eligible_model`. If it lacks a required
+  capability: HTTP 422 `unsupported_capability`. The gateway never silently swaps in a different
+  model.
+- **Request matches rules for more than one classification** (for example, structured output plus
+  reasoning keywords): a fixed precedence applies — structured extraction → complex reasoning →
+  moderate → simple. The choice is recorded in the routing reason.
+- **Empty registry (zero models configured), or every model unavailable**: the gateway starts if
+  the configuration is otherwise valid; `/health` reports `degraded`; every authenticated, valid
+  chat request gets HTTP 503 `no_available_models`, regardless of the capabilities it needs.
+- **Caller authorized for no models at all**: HTTP 403 `no_eligible_model`, without naming or
+  counting any models.
+- **Optional provider credentials missing for a configured model**: that model is unavailable
+  (reason `credentials_missing`), and the exclusion is reported in routing metadata rather than as
+  an unhandled failure at execution time.
+- **Required provider credentials missing**: startup fails (see FR-010.4).
+- **Provider returns no token usage**: token usage is recorded as unavailable. The request still
+  succeeds.
+- **Provider returns a malformed or empty response**: treated as a provider-execution error.
+- **Client asks for streaming, or for more than one choice (`n` > 1)**: rejected with HTTP 400
+  `invalid_request_error` explaining that the parameter isn't supported in this version.
+- **Request includes tool definitions or images**: routed only to models with `tool_calling` or
+  `vision`. If no authorized model supports the needed capability, HTTP 422
+  `unsupported_capability` is returned. If an authorized model supports it but is excluded for
+  another reason, HTTP 503 `no_eligible_model` is returned. A tool-call response is returned to
+  the client unchanged.
+- **Same request sent repeatedly**: the same model is selected each time (determinism).
+- **Request includes fields outside the supported parameter set (FR-001.6)**: they are ignored
+  and not forwarded to the provider, and they don't cause an error.
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+
+**FR-001 — Unified LLM Gateway**
+
+- **FR-001.1**: System MUST expose a single chat-completion endpoint that accepts requests in the
+  OpenAI-compatible chat-completion format (a model field, a list of role/content messages, and
+  optional generation parameters).
+- **FR-001.2**: System MUST treat a model value of `auto` as a request for automatic routing.
+- **FR-001.3**: System MUST treat any other model value as an explicit request for that registered
+  model. The eligibility rules in FR-005.2 apply, except the classification-priority rule (the
+  client chose the model). The model is never substituted.
+- **FR-001.4**: System MUST provide an unauthenticated health endpoint that reports whether the
+  gateway is ready to serve requests (`ok`, or `degraded` when no model is available) and the
+  number of configured and available models, without model identifiers.
+- **FR-001.5**: System MUST provide an authenticated model-list endpoint (`GET /v1/models`) that
+  returns only the models the caller is authorized to use, with each model's public identifier,
+  provider, capabilities, context window, prices, availability, and routing priorities. It MUST
+  NOT return or count restricted models, and MUST NOT return credential references, provider
+  endpoints, or provider model strings.
+- **FR-001.6**: The supported request parameter set is: `model`, `messages`, `temperature`,
+  `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `n` (only the value 1), `seed`,
+  `user`, `presence_penalty`, `frequency_penalty`, `response_format`, `tools`, `tool_choice`, and
+  `stream` (only `false`).
+  - Supported parameters MUST be validated and forwarded to the provider.
+  - `stream: true` and `n` > 1 MUST be rejected with HTTP 400.
+  - Any other field MUST be ignored and not forwarded.
+  - Accepted message roles are `system`, `developer`, `user`, `assistant`, and `tool`.
+- **FR-001.7**: API compatibility scope: the gateway MUST conform to the non-streaming OpenAI Chat
+  Completions API (`POST /v1/chat/completions`), the OpenAI model-list format (`GET /v1/models`),
+  and the OpenAI error envelope. Conformance is limited to the fields defined in
+  [contracts/openapi.yaml](./contracts/openapi.yaml), which is the authoritative compatibility
+  contract. OpenAI's public API reference as of 2026-12-31 is the baseline. Compatibility is
+  demonstrated by using an unmodified release of the official OpenAI Python SDK as a client
+  (pinned in the lockfile). Other OpenAI endpoints are out of scope.
+
+**FR-002 — API Authentication**
+
+- **FR-002.1**: System MUST require an API key on every request to every endpoint except the
+  health endpoint, supplied as a bearer credential.
+- **FR-002.2**: System MUST reject requests with a missing, unknown, or disabled key with an
+  authentication error before classification, routing, or any provider call. All three cases MUST
+  return an identical response body, apart from the request identifier, so a caller can't tell
+  whether a key exists.
+- **FR-002.3**: Each API key MUST be associated with a client identifier and a set of granted
+  usage policies.
+- **FR-002.4**: The gateway MUST store only SHA-256 hashes of client API keys, never the keys
+  themselves. The hashes are supplied through environment-based configuration or a secret store.
+  An incoming key is hashed and compared to the configured hashes in constant time. Plaintext
+  keys MUST NOT be stored, configured, or logged by the gateway; logs may include only the client
+  identifier.
+
+**FR-003 — Model Registry**
+
+- **FR-003.1**: System MUST maintain a registry of models, where each entry contains:
+  - model identifier (unique);
+  - provider name;
+  - supported capabilities;
+  - context window size (in tokens);
+  - input token price;
+  - output token price;
+  - availability status;
+  - routing priorities: one integer per classification the model is suitable for (higher means
+    preferred). Leaving out a classification means the model is not eligible for it;
+  - allowed usage policies.
+- **FR-003.2**: System MUST support at least these capability labels: `chat`, `structured_output`,
+  `tool_calling`, `vision`, `advanced_reasoning`, and `long_context`.
+- **FR-003.3**: System MUST support at least these provider names: OpenAI, Anthropic, Google
+  Gemini, and self-hosted vLLM, plus a mock provider for local testing.
+
+**FR-004 — Request Classification**
+
+- **FR-004.1**: System MUST classify every automatically routed request into exactly one of:
+  *simple*, *moderate*, *complex reasoning*, or *structured extraction*.
+- **FR-004.2**: Classification MUST be deterministic and rule-based. It uses only these inputs:
+
+  | Input | Definition |
+  |-------|------------|
+  | Estimated input tokens | The estimate from FR-005.7, over **all** messages (every role), including images. |
+  | Turn count | The number of `user`-role messages. |
+  | Structured-output signal | `response_format.type` is `json_object` or `json_schema`. |
+  | Extraction keywords / reasoning keywords | Configured phrases found in the text content of **`user`-role messages only**. Matching is case-insensitive, on whole words or phrases (word boundaries), and English only in the MVP. Text in `system`, `developer`, `assistant`, and `tool` messages never matches keywords. |
+  | Tools present | `tools` is non-empty. |
+  | Images present | Any message contains an `image_url` content part. |
+
+  Nothing else (time, caller identity, previous requests, provider state) may affect
+  classification.
+- **FR-004.3**: Classification thresholds and keyword lists MUST be configurable. The defaults
+  are:
+  - moderate threshold: 300 estimated input tokens or 3 turns;
+  - complex threshold: 2,000 estimated input tokens or 8 turns;
+  - long-context threshold: 32,000 estimated input tokens;
+  - keyword lists as shipped in the default routing configuration.
+- **FR-004.4**: When more than one classification matches, System MUST apply this precedence:
+  structured extraction → complex reasoning → moderate → simple.
+- **FR-004.5**: The classification rules MUST be:
+
+  | Classification | Matches when |
+  |----------------|--------------|
+  | *structured extraction* | structured-output signal **or** any extraction keyword |
+  | *complex reasoning* | any reasoning keyword **or** estimated input ≥ complex token threshold **or** turns ≥ complex turn threshold |
+  | *moderate* | estimated input ≥ moderate token threshold **or** turns ≥ moderate turn threshold **or** tools present **or** images present |
+  | *simple* | none of the above |
+
+  The routing reason MUST list the rules that matched.
+
+**FR-005 — Intelligent Model Selection**
+
+- **FR-005.1**: System MUST determine the capabilities a request requires from its classification
+  and content:
+  - `chat` is always required.
+  - Structured extraction requires `structured_output`.
+  - Complex reasoning requires `advanced_reasoning`.
+  - Tool definitions require `tool_calling`.
+  - Image content requires `vision`.
+  - Estimated input tokens at or above the long-context threshold require `long_context`.
+
+  The mapping from classification to required capabilities MUST be configurable.
+- **FR-005.2**: System MUST evaluate models in this fixed order. Each excluded model records the
+  reason for the first step that rejected it. The step at which no candidates remain determines
+  the outcome:
+
+  | Step | Rule | If no candidates remain |
+  |------|------|-------------------------|
+  | 0 | **Global availability**: the registry has at least one available model. | HTTP 503 `no_available_models` |
+  | 1 | **Authorization**: keep models whose allowed usage policies intersect the caller's granted policies. For an explicit request, the named model must exist and be authorized. | Explicit: HTTP 404 `model_not_found`. Automatic: HTTP 403 `no_eligible_model`. |
+  | 2 | **Capability**: keep models that have every required capability. | HTTP 422 `unsupported_capability` |
+  | 3 | **Availability**: keep available models. | HTTP 503 `no_eligible_model` |
+  | 4 | **Classification**: keep models with a routing priority for the request's classification (automatic routing only). | HTTP 503 `no_eligible_model` |
+  | 5 | **Context window**: keep models whose context window ≥ estimated input tokens + reserved output tokens (FR-005.7). | HTTP 503 `no_eligible_model` |
+
+  Availability is fixed at startup (FR-010.4) and does not change while the gateway is running.
+- **FR-005.3**: From the remaining eligible models, System MUST pick the one with the highest
+  routing priority for the classification. Ties MUST be broken by lower estimated request cost,
+  then by model identifier in ascending alphabetical order. Explicit requests skip ranking.
+- **FR-005.4**: Selection MUST be deterministic. It depends only on the request content, the
+  caller's granted policies, and the configuration loaded at startup. For identical inputs it MUST
+  produce identical selections and identical routing reasons, regardless of:
+  - the order of models in the configuration file;
+  - wall-clock time and concurrency;
+  - previous requests.
+
+  Model identifiers are unique, so the ranking is a total order and ties can't remain.
+- **FR-005.5**: System MUST produce a routing reason that names the classification and matched
+  rules, the required capabilities, the number of authorized candidates considered, the number
+  excluded per exclusion category (steps 2–5), and the deciding factor (priority, cost tie-break,
+  identifier tie-break, single candidate, or explicit client request). Client-facing reasons and
+  errors MUST NOT name, count, or otherwise reveal models the caller is not authorized to use.
+- **FR-005.6**: Routing logic MUST be independent of the provider-execution mechanism, so it can be
+  tested without running any model.
+- **FR-005.7**: Context-length estimation MUST be deterministic and provider-independent:
+  - **Estimated input tokens** = for each text content part, ⌈characters ÷ 4⌉; plus 4 tokens per
+    message; plus 85 tokens per image part.
+  - **Reserved output tokens** = `max_completion_tokens` if present, otherwise `max_tokens`,
+    otherwise the configurable default output reserve (default 1,024).
+  - **Estimated request cost** = estimated input tokens × input price + reserved output tokens ×
+    output price. Prices are in USD per 1 million tokens.
+
+**FR-006 — Multi-Provider Integration**
+
+- **FR-006.1**: System MUST run the selected model's request through a single provider-abstraction
+  layer that supports OpenAI, Anthropic, Google Gemini, and self-hosted vLLM-served models.
+- **FR-006.2**: System MUST provide a mock provider that needs no credentials or network access
+  and returns deterministic responses, including token usage. Each mock model is configured with
+  exactly one behavior:
+  - `echo`: success;
+  - `fixed`: success with configured content;
+  - `timeout`: always times out;
+  - `error`: always fails with a permanent error;
+  - `transient_then_success`: fails once with a temporary error, then succeeds;
+  - `no_usage`: success without usage data;
+  - `malformed`: returns a malformed response.
+
+  A configurable artificial latency is also supported. Together these let every success and error
+  flow in this spec be tested without real provider credentials.
+- **FR-006.3**: Every provider call attempt MUST be bounded by a configurable timeout. The total
+  provider time for a request MUST NOT exceed timeout × (retry count + 1).
+
+**FR-007 — Routing Metadata**
+
+- **FR-007.1**: For every authenticated request, System MUST capture:
+  - request identifier;
+  - client identifier;
+  - selected model;
+  - provider;
+  - request classification;
+  - routing reason;
+  - execution latency (total, plus the provider portion);
+  - token usage when available;
+  - number of provider attempts;
+  - provider execution status: the outcome of the final provider attempt (`succeeded`,
+    `timeout`, `transient_error`, `permanent_error`, `malformed_response`, or `not_executed`),
+    plus the provider's HTTP status code when available;
+  - estimated cost when token usage is available;
+  - execution status (`success`, `invalid_request`, `model_not_found`, `unsupported_capability`,
+    `no_eligible_model`, `no_available_models`, `provider_timeout`, `provider_error`,
+    `internal_error`).
+- **FR-007.2**: Routing metadata MUST be emitted as a structured log record.
+- **FR-007.3**: System MUST return routing metadata to the client in two ways:
+  - **Headers** on every response that passed authentication, successful or failed:
+    `X-IntelliRoute-Request-Id`, `X-IntelliRoute-Model`, `X-IntelliRoute-Provider`, and
+    `X-IntelliRoute-Classification`. A header is left out when its value is not known.
+  - **Body field** on successful responses: an extra top-level `intelliroute` object holding the
+    request identifier, selected model, provider, classification, required capabilities, routing
+    reason, latency, and estimated cost.
+
+  Standard OpenAI-compatible fields MUST NOT be changed or removed, so existing
+  OpenAI-compatible clients keep working without changes.
+- **FR-007.4**: Routing metadata MUST NOT contain prompt content, response content, API keys, or
+  provider credentials.
+- **FR-007.5**: MVP observability scope:
+  - **Required**:
+    - structured (JSON-lines) application logging;
+    - a unique request identifier on every request-scoped log entry and every response;
+    - one routing-decision record per authenticated request (FR-007.1);
+    - total gateway latency and provider latency for each request;
+    - provider execution status for each request.
+  - **Operator-only**: the operator log record MAY include the count of policy-restricted models.
+    Client-facing output MUST NOT include it (FR-005.5).
+  - **Deferred to a later development phase**: Prometheus metrics and Langfuse tracing, as the
+    phased-adoption clause of constitution v1.1.0 Principle V allows. The routing record MUST be
+    structured so that both can be added later without changing routing logic.
+  - **Long-term requirement (preserved)**: production observability with Prometheus metrics and
+    Langfuse tracing remains mandatory. A "Gateway metrics & tracing" feature MUST be specified
+    and completed before any production deployment that serves external traffic.
+
+**FR-008 — Response Handling**
+
+- **FR-008.1**: System MUST return the selected model's reply in OpenAI-compatible
+  chat-completion response format, including identifier, creation time, model, choices
+  (message and finish reason), and usage when available.
+- **FR-008.2**: The `model` field in the response MUST be the public registry identifier of the
+  model that actually served the request (equal to `intelliroute.selected_model`). The
+  provider-specific model string MUST NOT be exposed.
+- **FR-008.3**: System MUST fully support plain-text and structured-output (JSON mode or response
+  schema) requests. Requests with tool definitions or image content MUST be routed only to models
+  with the matching capability. Their tool and image fields MUST be passed to the provider
+  unchanged, and tool-call responses MUST be returned to the client unchanged. The gateway MUST NOT
+  run tools itself.
+
+**FR-009 — Error Handling**
+
+- **FR-009.1**: System MUST return structured errors in the OpenAI error envelope
+  (`{"error": {...}}`). Each error has a `type`, a machine-readable `code`, a human-readable
+  `message`, an optional `param`, and the `request_id`.
+- **FR-009.2**: System MUST map each failure scenario to exactly one HTTP status and error code:
+
+  | Scenario | HTTP | `code` |
+  |----------|------|--------|
+  | Missing, unknown, or disabled API key | 401 | `invalid_api_key` |
+  | Invalid request (schema, unsupported parameter value, no user text) | 400 | `invalid_request` |
+  | Explicit model doesn't exist, or its existence must not be disclosed to this caller (identical responses) | 404 | `model_not_found` |
+  | Required capabilities not supported by any configured model the caller is authorized to use (FR-005.2 step 2) | 422 | `unsupported_capability` |
+  | Automatic routing; caller not authorized to use any model (step 1) | 403 | `no_eligible_model` |
+  | Authorized models support the required capabilities, but none is currently eligible: unavailable, not configured for the classification, or context window too small (steps 3–5) | 503 | `no_eligible_model` |
+  | No models configured, or none available (step 0) | 503 | `no_available_models` |
+  | Final provider attempt timed out | 504 | `provider_timeout` |
+  | Provider failure or malformed provider response | 502 | `provider_error` |
+  | Unexpected internal failure | 500 | `internal_error` |
+
+  The `type` field equals the code, except `authentication_error` (401) and
+  `invalid_request_error` (400), which keep OpenAI's type names. A provider rate limit that
+  persists after retries is reported as 502 `provider_error`, not 429; incoming rate limiting is
+  out of scope.
+- **FR-009.3**: Invalid model configuration MUST be detected at startup and MUST stop the gateway
+  from serving traffic, with an error naming the offending entry and field.
+- **FR-009.4**: In this version, System MUST NOT fall back to a different model or provider after
+  a provider failure. For temporary errors only (timeout, rate limit, provider 5xx), System MUST
+  retry the same model up to the configured retry count (default 1, allowed range 0–2). Other
+  provider errors MUST NOT be retried. The number of attempts MUST be recorded in routing
+  metadata.
+- **FR-009.5**: Error responses MUST NOT expose stack traces, provider credentials, or raw provider
+  internals.
+
+**FR-010 — Model Configuration**
+
+- **FR-010.1**: Models, routing priorities, classification rules, capability mappings, usage
+  policies, timeouts, and API keys MUST be defined in configuration (files and/or environment
+  variables). Adding or changing models MUST NOT require changes to routing logic.
+- **FR-010.2**: Configuration MUST be validated in full at startup. Partial or best-effort loading
+  is not allowed.
+- **FR-010.3**: Secrets (API keys, provider credentials) MUST be supplied only through environment
+  variables or a secret store. Values that look like secrets placed directly in model configuration
+  MUST be rejected.
+- **FR-010.4**: Configuration problems MUST be handled in three distinct ways:
+
+  | Condition | Examples | Result |
+  |-----------|----------|--------|
+  | **Invalid model configuration** | Schema violation, unknown provider or capability, malformed credential variable name, a credential variable missing for a provider that needs one (OpenAI, Anthropic, Gemini), a literal secret, a mock model declaring credentials | Startup fails (FR-009.3) |
+  | **Missing required credentials** | A provider declared `credentials: required` has an enabled model whose credential variable is unset or empty | Startup fails; the error names the provider, the model, and the variable name, never a value |
+  | **Missing optional credentials** | A provider declared `credentials: optional`, or not declared (the default), has an enabled model whose credential variable is unset or empty | Startup succeeds; the model is unavailable with reason `credentials_missing`, logged once by model id |
+
+  - Disabled models are never checked for credentials.
+  - Mock-provider models never require credentials and MUST always be usable without any
+    external API keys.
+
+### Non-Functional Requirements
+
+These platform constraints are set by the stakeholders and by the project constitution. They are
+listed here for traceability and refined in the implementation plan.
+
+- **NFR-001**: The application MUST run on Python 3.11 or later.
+- **NFR-002**: The API layer MUST use FastAPI.
+- **NFR-003**: Request and response validation MUST use Pydantic models.
+- **NFR-004**: Request handling MUST be asynchronous end to end on the request path.
+- **NFR-005**: The codebase MUST separate API, routing, domain, and infrastructure concerns into
+  distinct modules. Domain and routing modules MUST NOT depend on web-framework or
+  provider-execution modules.
+- **NFR-006**: Routing and classification logic MUST be independent of LiteLLM. LiteLLM is used
+  only in the provider-execution layer.
+- **NFR-007**: All runtime settings MUST be configurable through environment-based configuration.
+- **NFR-008**: No API credentials or secrets may be hardcoded or committed.
+- **NFR-009**: Classification and routing MUST have unit tests that cover every classification,
+  every exclusion rule, and every tie-break rule.
+- **NFR-010**: All automated tests MUST run with mock LLM providers, with every provider credential
+  environment variable unset and all non-loopback network access blocked. No paid or external
+  provider may be called.
+- **NFR-011**: The application MUST emit structured, machine-parseable logs that include the
+  request identifier on every request-scoped entry.
+- **NFR-012**: Python dependencies MUST be managed with `uv`, with a committed lockfile.
+- **NFR-013**: The MVP MUST be deployable as a single application process or container. No
+  external database, cache, or tracing service is required to run it.
+- **NFR-014**: Registry, metadata, and logging boundaries MUST be designed so that persistent
+  storage (PostgreSQL), caching (Redis), tracing (Langfuse), and orchestration (Kubernetes) can be
+  added later without changing routing logic.
+
+### Key Entities
+
+- **API Client**: a calling application. Attributes: client identifier, SHA-256 hash of its API
+  key, enabled flag, granted usage policies.
+- **Model Definition**: a routable model. Attributes: model identifier, provider, capabilities,
+  context window, input and output token prices, availability, routing priorities (a map from
+  classification to integer; classifications left out are not eligible), allowed usage policies.
+  Provider credentials are referenced by environment-variable name, never stored inline.
+- **Provider Credential Policy**: whether a provider's credentials are `required` (missing
+  credentials fail startup) or `optional` (missing credentials make its models unavailable).
+- **Usage Policy**: a named label (for example, `general`, `internal-only`, `sensitive-data`) that
+  links which clients may use which models.
+- **Classification Rule Set**: configurable thresholds, keyword lists, precedence, and the mapping
+  from classification to required capabilities.
+- **Chat Request**: an incoming OpenAI-compatible request: requested model (or `auto`), messages,
+  and optional parameters (maximum output tokens, response format, tools, and so on).
+- **Routing Decision**: the result of routing a request: classification, required capabilities,
+  candidates considered, exclusions with reasons, selected model, and routing reason.
+- **Routing Record**: the per-request audit and metadata record described in FR-007.
+- **Gateway Error**: a structured error with type, message, status category, and request
+  identifier.
+
+## Success Criteria *(mandatory)*
+
+### Measurable Outcomes
+
+- **SC-001**: API compatibility and onboarding:
+  - **(a)** An unmodified official OpenAI Python SDK client (the release pinned in the lockfile),
+    configured only with the gateway base URL and an issued API key, completes a non-streaming
+    chat request with `model="auto"`, lists models, and receives each documented error as the
+    SDK's standard error type for that HTTP status. It does this with 0 parsing errors, verified
+    by an automated test against the mock provider.
+  - **(b)** Starting from a clean checkout and following only [quickstart.md](./quickstart.md), a
+    reviewer reaches a successful mock-routed response with 0 undocumented steps and no provider
+    credentials, verified in a dry run before release.
+- **SC-002**: 100% of requests with a missing or invalid API key are rejected, and 0 of them reach
+  a model provider.
+- **SC-003**: Routing each evaluation-dataset request (SC-004) 1,000 times with the same caller and
+  configuration, and once more with the configuration's model order reversed, gives the same
+  selected model and the same routing reason in 100% of runs.
+- **SC-004**: Classification accuracy is measured against a labeled evaluation dataset:
+  - **Dataset**: a versioned file of 80 chat requests, 20 per classification, split into a
+    *development* half and a *holdout* half (10 per classification in each half). It MUST include
+    mixed-signal cases (for example, structured output plus reasoning keywords), multi-turn
+    conversations, system prompts containing keywords, tools, images, and requests within ±10% of
+    each threshold.
+  - **Labeling**: two reviewers label each request independently, using these definitions:
+    - *simple*: answerable briefly, with no multi-step reasoning;
+    - *moderate*: multi-part or longer, but no deep reasoning;
+    - *complex reasoning*: needs multi-step analysis, comparison, proof, or planning;
+    - *structured extraction*: the output must follow a machine-readable structure.
+
+    Disagreements are settled by the product owner, and the agreement rate is recorded. The
+    holdout half is frozen before classification thresholds or keywords are tuned. Tuning may use
+    the development half only.
+  - **Measurement**: run the classifier once (it is deterministic) on the holdout half with the
+    default routing configuration.
+  - **Pass**: overall accuracy ≥ 90% (at least 36 of 40), and recall ≥ 80% for each
+    classification (at least 8 of 10).
+- **SC-005**: Across all 80 evaluation-dataset requests, routed for at least 3 caller policy
+  profiles against the reference test registry, 0 requests are routed to a model that is
+  unavailable, lacks a required capability, has too small a context window, or is not authorized
+  for the caller.
+- **SC-006**: Every routed request (100%) has a routing reason that a reviewer can use to confirm,
+  without reading code, why the selected model was chosen.
+- **SC-007**: Each scenario in FR-009.2 produces its documented HTTP status and error code
+  (100% of scenarios covered by automated tests), and 0 error responses contain credentials, stack
+  traces, prompt content, or any information about models the caller is not authorized to use.
+- **SC-008**: An administrator can add a new model, or change routing priorities, and see the
+  change take effect after a restart, with 0 code changes.
+- **SC-009**: Gateway routing overhead is measured with this benchmark:
+  - **Measurement boundary**: overhead per request = total gateway latency − provider latency,
+    both taken from the request's routing record. This covers everything from the request
+    arriving at the application to the response being ready, including authentication,
+    validation, classification, routing, response assembly, and logging, but excluding provider
+    execution. End-to-end client latency is reported for information only.
+  - **Setup**:
+    - one gateway process with one worker, logging at INFO;
+    - a reference registry of 20 mock models across 4 usage policies, using `echo` behavior with
+      0 ms latency;
+    - the default routing configuration;
+    - request mix: an equal share of each classification, taken from the evaluation dataset.
+  - **Load**: 50 concurrent closed-loop clients over loopback HTTP; 500 warm-up requests
+    discarded, then 10,000 measured requests. The run is repeated 3 times.
+  - **Reference hardware**: 4 vCPU x86-64, 8 GB RAM, Linux, Python 3.11, no other significant
+    load. Results on other hardware are informational.
+  - **Pass**: in the median run, p95 overhead ≤ 50 ms with 0 failed requests. p50 and p99 are
+    also reported.
+- **SC-010**: The full automated test suite passes with every provider credential environment
+  variable unset and all non-loopback network connections blocked. 0 requests are sent to any paid
+  or external provider.
+
+## Assumptions
+
+- Clients use the OpenAI-compatible chat-completion request format. Other endpoints (embeddings,
+  legacy completions, images, audio) are out of scope.
+- Streaming responses are not supported in this version. Streaming requests receive a clear
+  invalid-request error.
+- `model: "auto"` triggers automatic routing. A specific model identifier is honored only if that
+  model is eligible for the caller, and the gateway never silently substitutes another model.
+- API keys are issued outside the gateway (the administrator generates a key, gives it to the
+  client, and configures only its SHA-256 hash and granted usage policies through environment
+  variables or a secret store). Self-service key management is out of scope.
+- Request size is estimated with the deterministic approximation in FR-005.7, not with
+  provider-specific tokenizers. **Context-length assumption**: the estimate may differ from a
+  provider's actual token count by up to about ±30%. Administrators SHOULD set each model's
+  configured context window at or below the provider's real limit to leave headroom. If a request
+  passes the gateway's check but exceeds the provider's real limit, it fails as a permanent
+  provider error (HTTP 502) and is not retried.
+- Estimated cost uses the registry's per-token prices and is used only for tie-breaking and
+  metadata, not for budget enforcement.
+- Configuration changes take effect on restart. Hot reload is a future enhancement.
+- Routing metadata is written to structured logs and returned to clients through
+  `X-IntelliRoute-*` headers and the `intelliroute` response body field.
+  Persistent storage of routing records is deferred until a database is introduced.
+- The default provider timeout is 30 seconds per attempt and can be configured globally and per
+  model. The default retry count for temporary errors is 1.
+- Provider credentials default to `optional`, so the gateway can run locally with only the mock
+  provider. Production deployments declare the providers they depend on as `required`, so a
+  missing credential fails startup instead of silently reducing capacity.
+- The MVP serves a single organization. Multi-tenant governance and billing are deferred.
+
+## Dependencies
+
+- **Constitution**: the IntelliRoute AI constitution v1.1.0 (Principles I–VII), especially
+  security and tenant isolation, the requirement to build on LiteLLM, testing with mocked
+  providers, and the phased-adoption clause of Principle V.
+- **Provider-abstraction library**: LiteLLM, for executing requests against OpenAI, Anthropic,
+  Google Gemini, and vLLM-served models.
+- **Provider accounts** (optional, needed only for live use): credentials for whichever real
+  providers are enabled. None are needed for development or automated testing. Paid providers are
+  never called by the test suite.
+- **OpenAI Python SDK** (development and test only): used as the reference client for
+  compatibility verification (SC-001). It is never used to call OpenAI from the test suite.
+- **Self-hosted model endpoint** (optional): a reachable vLLM-compatible server, needed only when
+  a self-hosted model is enabled.
+- **Runtime environment**: a Python 3.11+ runtime and container tooling for single-application
+  deployment.
+
+## Out of Scope
+
+- Semantic caching.
+- Machine-learning-based or embedding-based routing.
+- Online or continuous routing optimization.
+- Advanced cost optimization and budget enforcement.
+- Latency-based adaptive routing.
+- Provider fallback and automatic failover.
+- Streaming responses, and multiple choices per request (`n` > 1).
+- Tools run by the gateway itself, and image processing beyond passing images to the provider
+  unchanged.
+- Rate limiting, quotas, and throttling of incoming requests, per client or globally. These are
+  deferred until shared state (Redis) is introduced. Provider-side rate-limit responses are still
+  handled (FR-009.4).
+- OpenAI endpoints other than chat completions and model listing (embeddings, legacy
+  completions, images, audio, assistants, batch).
+- Kubernetes deployment.
+- Multi-tenant billing and multi-tenant governance.
+- Prometheus metrics, Langfuse tracing, and observability dashboards. These are deferred to a later
+  development phase under constitution v1.1.0 Principle V (phased adoption), and are required
+  before production; see FR-007.5.
+- Persistent storage of routing records, models, or API keys (PostgreSQL) and Redis-backed
+  features.
+- Hot reload or administrative APIs for model configuration.
+- Fine-tuning.
+- Complex distributed or multi-service architecture.
+
+### Future Extensibility (informative)
+
+The design should leave room for the following without changing the core routing contract:
+intelligent semantic routing, cost-aware selection, latency-aware routing, semantic caching,
+provider fallback and failover, model quality benchmarking, evaluation-driven routing
+improvements, multi-tenant governance, enterprise observability, and dynamic model configuration.

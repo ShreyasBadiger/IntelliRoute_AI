@@ -1,0 +1,368 @@
+openapi: 3.1.0
+info:
+  title: IntelliRoute AI Gateway
+  version: 0.1.0
+  description: |
+    OpenAI-compatible chat completion gateway with deterministic, explainable model routing.
+    Standard OpenAI fields are never altered or removed; IntelliRoute additions live under the
+    `intelliroute` object and `X-IntelliRoute-*` headers only.
+
+    Compatibility scope (spec FR-001.7): non-streaming OpenAI Chat Completions, model list, and
+    error envelope, limited to the fields defined here; baseline = OpenAI public API reference
+    as of 2026-12-31. This document is the authoritative compatibility contract.
+servers:
+  - url: http://localhost:8000
+security:
+  - bearerAuth: []
+
+paths:
+  /v1/chat/completions:
+    post:
+      operationId: createChatCompletion
+      summary: Route and execute a chat completion
+      description: |
+        `model: "auto"` triggers automatic routing. Any other value is an explicit request for that
+        registered model (no substitution). Streaming is not supported in the MVP.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatCompletionRequest' }
+            examples:
+              auto:
+                value:
+                  model: auto
+                  messages:
+                    - { role: user, content: "What is the capital of France?" }
+      responses:
+        '200':
+          description: Completion produced by the selected model.
+          headers:
+            X-IntelliRoute-Request-Id: { $ref: '#/components/headers/RequestId' }
+            X-IntelliRoute-Model: { $ref: '#/components/headers/Model' }
+            X-IntelliRoute-Provider: { $ref: '#/components/headers/Provider' }
+            X-IntelliRoute-Classification: { $ref: '#/components/headers/Classification' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatCompletionResponse' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/NoEligibleModelPolicy' }
+        '404': { $ref: '#/components/responses/ModelNotFound' }
+        '422': { $ref: '#/components/responses/UnsupportedCapability' }
+        '502': { $ref: '#/components/responses/ProviderError' }
+        '503': { $ref: '#/components/responses/NoEligibleModel' }
+        '504': { $ref: '#/components/responses/ProviderTimeout' }
+
+  /v1/models:
+    get:
+      operationId: listModels
+      summary: List registry models the caller is permitted to use
+      description: |
+        Returns only models whose allowed policies intersect the caller's granted policies.
+        Never includes credential references or provider endpoints.
+      responses:
+        '200':
+          description: Model list
+          headers:
+            X-IntelliRoute-Request-Id: { $ref: '#/components/headers/RequestId' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelList' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /health:
+    get:
+      operationId: health
+      summary: Readiness/health (unauthenticated)
+      security: []
+      responses:
+        '200':
+          description: Gateway is serving. `degraded` when zero models are available (chat requests then return 503 no_available_models).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: Client API key. Only its SHA-256 hash is stored by the gateway.
+
+  headers:
+    RequestId:
+      description: Unique request identifier (also in error bodies and logs).
+      schema: { type: string, example: req_01JH7Z3K9Q2V8X4M6N0P5R7T9W }
+    Model:
+      description: Selected model id. Omitted when no model was selected.
+      schema: { type: string }
+    Provider:
+      description: Provider of the selected model. Omitted when no model was selected.
+      schema: { $ref: '#/components/schemas/Provider' }
+    Classification:
+      description: Request classification. Omitted when not yet classified.
+      schema: { $ref: '#/components/schemas/Classification' }
+
+  responses:
+    InvalidRequest:
+      description: Malformed request, unsupported parameter (e.g. stream=true, n>1).
+      headers: { X-IntelliRoute-Request-Id: { $ref: '#/components/headers/RequestId' } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            error: { message: "messages must contain at least one user message with text", type: invalid_request_error, code: invalid_request, param: messages, request_id: req_x }
+    Unauthorized:
+      description: Missing, unknown, or disabled API key. No provider is called. All three cases return the same body (apart from request_id).
+      headers: { X-IntelliRoute-Request-Id: { $ref: '#/components/headers/RequestId' } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            error: { message: "Invalid or missing API key", type: authentication_error, code: invalid_api_key, param: null, request_id: req_x }
+    ModelNotFound:
+      description: |
+        Explicitly requested model does not exist, OR its existence must not be disclosed to the
+        caller (not authorized). Both cases return byte-identical bodies (apart from request_id).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            error: { message: "The model 'x' does not exist or you do not have access to it.", type: model_not_found, code: model_not_found, param: model, request_id: req_x }
+    UnsupportedCapability:
+      description: |
+        No configured model that the caller is authorized to use supports the required
+        capability set (FR-005.2 step 2). Never returned for an empty or fully unavailable
+        registry (see 503 no_available_models).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            error: { message: "No authorized model supports required capabilities: vision", type: unsupported_capability, code: unsupported_capability, param: null, request_id: req_x }
+    NoEligibleModelPolicy:
+      description: Automatic routing where the caller is not authorized to use any model (FR-005.2 step 1). No models are named or counted.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    NoEligibleModel:
+      description: |
+        Two codes share HTTP 503 (owner-confirmed semantics, 2026-12-31):
+        - `no_available_models`: no models are configured, or none is available (step 0).
+        - `no_eligible_model`: authorized models support the required capabilities, but none is
+          currently eligible: unavailable, not configured for the request's classification, or
+          context window too small (steps 3–5). Counts cover authorized models only.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          examples:
+            no_available_models:
+              value:
+                error: { message: "No models are currently available", type: no_available_models, code: no_available_models, param: null, request_id: req_x }
+            no_eligible_model:
+              value:
+                error: { message: "No eligible model: unavailable=2, context_window_exceeded=1", type: no_eligible_model, code: no_eligible_model, param: null, request_id: req_x }
+    ProviderError:
+      description: Provider failed (non-transient, or transient after retries). No raw provider details.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    ProviderTimeout:
+      description: Provider did not respond within the timeout on the final attempt.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  schemas:
+    Classification:
+      type: string
+      enum: [simple, moderate, complex_reasoning, structured_extraction]
+    Capability:
+      type: string
+      enum: [chat, structured_output, tool_calling, vision, advanced_reasoning, long_context]
+    Provider:
+      type: string
+      enum: [openai, anthropic, gemini, vllm, mock]
+    DecidingFactor:
+      type: string
+      enum: [explicit_request, single_candidate, priority, cost_tiebreak, identifier_tiebreak]
+
+    ContentPart:
+      oneOf:
+        - type: object
+          required: [type, text]
+          properties:
+            type: { const: text }
+            text: { type: string }
+        - type: object
+          required: [type, image_url]
+          properties:
+            type: { const: image_url }
+            image_url:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string }
+                detail: { type: string, enum: [auto, low, high] }
+
+    ChatMessage:
+      type: object
+      required: [role]
+      properties:
+        role: { type: string, enum: [system, developer, user, assistant, tool] }
+        content:
+          oneOf:
+            - { type: string }
+            - { type: array, items: { $ref: '#/components/schemas/ContentPart' } }
+            - { type: 'null' }
+        name: { type: string }
+        tool_calls: { type: array, items: { type: object } }
+        tool_call_id: { type: string }
+
+    ChatCompletionRequest:
+      type: object
+      required: [model, messages]
+      description: Unknown fields are ignored (not forwarded). Listed optional fields are validated and forwarded to the provider (spec FR-001.6).
+      properties:
+        model: { type: string, description: '"auto" or a registered model id' }
+        messages: { type: array, minItems: 1, items: { $ref: '#/components/schemas/ChatMessage' } }
+        temperature: { type: number, minimum: 0, maximum: 2 }
+        top_p: { type: number, minimum: 0, maximum: 1 }
+        max_tokens: { type: integer, minimum: 1 }
+        max_completion_tokens: { type: integer, minimum: 1 }
+        stop:
+          oneOf:
+            - { type: string }
+            - { type: array, items: { type: string }, maxItems: 4 }
+        n: { type: integer, const: 1 }
+        seed: { type: integer }
+        user: { type: string }
+        presence_penalty: { type: number, minimum: -2, maximum: 2 }
+        frequency_penalty: { type: number, minimum: -2, maximum: 2 }
+        response_format:
+          type: object
+          required: [type]
+          properties:
+            type: { type: string, enum: [text, json_object, json_schema] }
+            json_schema: { type: object }
+        tools:
+          type: array
+          items:
+            type: object
+            required: [type, function]
+            properties:
+              type: { const: function }
+              function: { type: object }
+        tool_choice: {}
+        stream: { type: boolean, const: false, description: 'true is rejected with 400 in the MVP' }
+
+    Usage:
+      type: object
+      required: [prompt_tokens, completion_tokens, total_tokens]
+      properties:
+        prompt_tokens: { type: integer }
+        completion_tokens: { type: integer }
+        total_tokens: { type: integer }
+
+    RoutingMetadata:
+      type: object
+      required: [request_id, selected_model, provider, classification, required_capabilities, deciding_factor, routing_reason, attempts, latency_ms]
+      properties:
+        request_id: { type: string }
+        selected_model: { type: string }
+        provider: { $ref: '#/components/schemas/Provider' }
+        classification: { $ref: '#/components/schemas/Classification' }
+        required_capabilities: { type: array, items: { $ref: '#/components/schemas/Capability' } }
+        deciding_factor: { $ref: '#/components/schemas/DecidingFactor' }
+        routing_reason: { type: string }
+        attempts: { type: integer, minimum: 1 }
+        latency_ms: { type: number }
+        provider_latency_ms: { type: number }
+        estimated_cost_usd: { type: [string, 'null'], description: Decimal string; null when usage unavailable }
+
+    ChatCompletionResponse:
+      type: object
+      required: [id, object, created, model, choices, intelliroute]
+      properties:
+        id: { type: string }
+        object: { const: chat.completion }
+        created: { type: integer }
+        model: { type: string, description: Public registry id of the model that actually served the request (equals intelliroute.selected_model); provider model strings are never exposed }
+        choices:
+          type: array
+          items:
+            type: object
+            required: [index, message, finish_reason]
+            properties:
+              index: { type: integer }
+              message:
+                type: object
+                required: [role]
+                properties:
+                  role: { const: assistant }
+                  content: { type: [string, 'null'] }
+                  tool_calls: { type: array, items: { type: object }, description: Passed through unmodified }
+              finish_reason: { type: string }
+        usage:
+          oneOf:
+            - { $ref: '#/components/schemas/Usage' }
+            - { type: 'null' }
+        intelliroute: { $ref: '#/components/schemas/RoutingMetadata' }
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [message, type, code, request_id]
+          properties:
+            message: { type: string }
+            type:
+              type: string
+              enum: [invalid_request_error, authentication_error, model_not_found, unsupported_capability, no_eligible_model, no_available_models, provider_timeout, provider_error, internal_error]
+            code:
+              type: string
+              enum: [invalid_api_key, invalid_request, model_not_found, unsupported_capability, no_eligible_model, no_available_models, provider_timeout, provider_error, internal_error]
+            param: { type: [string, 'null'] }
+            request_id: { type: string }
+
+    ModelInfo:
+      type: object
+      required: [id, object, owned_by, intelliroute]
+      properties:
+        id: { type: string }
+        object: { const: model }
+        created: { type: integer }
+        owned_by: { type: string, description: Provider name }
+        intelliroute:
+          type: object
+          properties:
+            provider: { $ref: '#/components/schemas/Provider' }
+            capabilities: { type: array, items: { $ref: '#/components/schemas/Capability' } }
+            context_window: { type: integer }
+            pricing:
+              type: object
+              properties:
+                input_per_mtok: { type: string }
+                output_per_mtok: { type: string }
+            available: { type: boolean }
+            priorities:
+              type: object
+              additionalProperties: { type: integer }
+
+    ModelList:
+      type: object
+      required: [object, data]
+      properties:
+        object: { const: list }
+        data: { type: array, items: { $ref: '#/components/schemas/ModelInfo' } }
+
+    HealthResponse:
+      type: object
+      required: [status, models_total, models_available, version]
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        models_total: { type: integer }
+        models_available: { type: integer }
+        version: { type: string }

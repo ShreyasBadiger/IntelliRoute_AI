@@ -1,0 +1,187 @@
+# Contract: Configuration Files
+
+**Feature**: [../spec.md](../spec.md) | **Data model**: [../data-model.md](../data-model.md)
+
+The gateway reads three YAML files and its environment settings at startup. The whole set is
+validated before the gateway serves any traffic (FR-010.2). If any check fails, the process exits
+with a non-zero code and an error that names the file, the entry, and the field path (FR-009.3).
+Error messages never include values that look like secrets.
+
+| File | Env var | Committed? | Contains secrets? |
+|------|---------|-----------|-------------------|
+| `models.yaml` | `INTELLIROUTE_MODELS_FILE` | Yes | No (credential env var *names* only) |
+| `routing.yaml` | `INTELLIROUTE_ROUTING_FILE` | Yes | No |
+| `clients.yaml` | `INTELLIROUTE_CLIENTS_FILE` | **No** (only `clients.example.yaml`) | Key hashes only; still treated as sensitive and mounted as a secret |
+
+All objects reject unknown keys.
+
+---
+
+## 1. `models.yaml`
+
+```yaml
+version: 1
+policies: [general, internal-only, sensitive-data]
+
+providers:                             # optional; providers not listed default to credentials: optional
+  openai:    { credentials: required } # production example: missing OPENAI_API_KEY fails startup
+  anthropic: { credentials: optional } # missing key → its models unavailable (credentials_missing)
+  # mock may NOT appear here (it never uses credentials)
+
+models:
+  - id: fast-small                     # public id; ^[a-z0-9][a-z0-9._-]{0,63}$; unique
+    provider: openai                   # openai | anthropic | gemini | vllm | mock
+    provider_model: openai/gpt-4o-mini # string passed to LiteLLM; never exposed via API
+    capabilities: [chat, structured_output, tool_calling]   # must include chat
+    context_window: 128000             # tokens, > 0
+    pricing: { input_per_mtok: "0.15", output_per_mtok: "0.60" }   # USD per 1M tokens, >= 0
+    enabled: true                      # default true
+    priorities:                        # classification -> 0..1000 (higher wins); omitted = ineligible
+      simple: 900
+      moderate: 600
+      structured_extraction: 500
+    allowed_policies: [general, internal-only]   # non-empty, subset of top-level policies
+    timeout_s: 20                      # optional; default INTELLIROUTE_DEFAULT_TIMEOUT_S
+    api_key_env: OPENAI_API_KEY        # required for openai/anthropic/gemini; ^[A-Z][A-Z0-9_]*$
+
+  - id: deep-reasoner
+    provider: anthropic
+    provider_model: anthropic/claude-sonnet-4-5
+    capabilities: [chat, advanced_reasoning, structured_output, tool_calling, vision, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "3.00", output_per_mtok: "15.00" }
+    priorities: { complex_reasoning: 900, structured_extraction: 300, moderate: 200 }
+    allowed_policies: [general, internal-only, sensitive-data]
+    api_key_env: ANTHROPIC_API_KEY
+
+  - id: gemini-flash
+    provider: gemini
+    provider_model: gemini/gemini-2.0-flash
+    capabilities: [chat, structured_output, vision, long_context]
+    context_window: 1000000
+    pricing: { input_per_mtok: "0.10", output_per_mtok: "0.40" }
+    priorities: { simple: 800, moderate: 700 }
+    allowed_policies: [general]
+    api_key_env: GEMINI_API_KEY
+
+  - id: onprem-llama
+    provider: vllm
+    provider_model: hosted_vllm/meta-llama/Llama-3.1-8B-Instruct
+    api_base: http://vllm.internal:8000/v1   # required for vllm; no userinfo/query string
+    capabilities: [chat]
+    context_window: 8192
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    priorities: { simple: 700 }
+    allowed_policies: [internal-only, sensitive-data]
+
+  - id: mock-general
+    provider: mock
+    provider_model: mock/general
+    capabilities: [chat, structured_output, advanced_reasoning, tool_calling, vision]
+    context_window: 32000
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    priorities: { simple: 100, moderate: 100, complex_reasoning: 100, structured_extraction: 100 }
+    allowed_policies: [general]
+    mock:                               # only allowed when provider: mock
+      behavior: echo                    # echo|fixed|timeout|error|transient_then_success|no_usage|malformed
+      latency_ms: 0
+      fixed_content: null
+```
+
+**Rejected at startup** (examples):
+
+- A duplicate `id`.
+- `capabilities` without `chat`.
+- An unknown capability, provider, or classification key.
+- A negative price, or `context_window` ≤ 0.
+- An empty `priorities` or `allowed_policies` list.
+- A policy that isn't declared under `policies`.
+- `api_key_env` missing for a provider that requires it.
+- `api_base` missing for `vllm`, or containing userinfo or a query string.
+- A `mock` block on a provider other than `mock`.
+- `mock` listed under `providers`, or a `credentials` value other than `required` or `optional`.
+- A `required` vllm provider with an enabled model that has no `api_key_env`.
+- Any literal credential field (`api_key`, `token`, ...), because unknown keys are rejected.
+- Any string that looks like a secret (`sk-…`, `sk-ant-…`, `AIza…`, or a long high-entropy token).
+
+An empty `models: []` list is **valid**. The gateway starts, `/health` reports `degraded`, and
+chat requests return 503 `no_available_models` (spec FR-005.2, step 0).
+
+**Credential resolution at startup** (spec FR-010.4; enabled models only):
+
+| Situation | Result |
+|-----------|--------|
+| `enabled: false` | Model unavailable with reason `disabled_in_config`; credentials are not checked |
+| Provider `required`, variable named by `api_key_env` is unset or empty | **Startup fails**: `provider 'openai' requires credentials: model 'fast-small' env var OPENAI_API_KEY is not set` (no values are ever printed) |
+| Provider `optional` (or not listed), variable unset or empty | Model unavailable with reason `credentials_missing`; logged once by model id; startup continues |
+| Provider `mock` | Always available when enabled; never needs credentials |
+
+## 2. `routing.yaml`
+
+```yaml
+version: 1
+thresholds:
+  moderate_min_tokens: 300
+  moderate_min_turns: 3
+  complex_min_tokens: 2000
+  complex_min_turns: 8
+  long_context_min_tokens: 32000
+  default_output_reserve_tokens: 1024
+keywords:
+  reasoning: [step by step, analyze, analyse, compare, prove, derive, trade-off, tradeoffs, root cause, evaluate]
+  extraction: [extract, as json, json schema, structured output, parse into]
+classification_capabilities:
+  structured_extraction: [structured_output]
+  complex_reasoning: [advanced_reasoning]
+  moderate: []
+  simple: []
+```
+
+The following must hold:
+
+- `moderate_min_tokens < complex_min_tokens < long_context_min_tokens`.
+- `moderate_min_turns < complex_min_turns`.
+- Keywords are non-empty, lowercase, and unique within each list.
+- `classification_capabilities` covers all four classifications.
+
+Precedence is fixed in code and can't be configured (spec FR-004.4). Keywords are matched only
+against `user`-role text content, case-insensitively, on word boundaries (spec FR-004.2).
+`default_output_reserve_tokens` is the reserved output used in the context-window check when a
+request sets neither `max_completion_tokens` nor `max_tokens` (spec FR-005.7).
+
+## 3. `clients.yaml` (not committed; `clients.example.yaml` is)
+
+```yaml
+version: 1
+clients:
+  - client_id: demo-app
+    key_sha256: "<64 lowercase hex chars = sha256(api_key)>"
+    enabled: true
+    policies: [general]
+```
+
+The following must hold:
+
+- `client_id` and `key_sha256` are unique.
+- `key_sha256` matches `^[0-9a-f]{64}$`.
+- Every policy is declared in `models.yaml`.
+
+To generate a key and its hash:
+`python -c "import secrets,hashlib;k='ir_'+secrets.token_urlsafe(32);print(k);print(hashlib.sha256(k.encode()).hexdigest())"`.
+Give the client the first line and store only the second.
+
+## 4. Environment variables
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `INTELLIROUTE_MODELS_FILE` | Path to `models.yaml` | `config/models.yaml` |
+| `INTELLIROUTE_ROUTING_FILE` | Path to `routing.yaml` | `config/routing.yaml` |
+| `INTELLIROUTE_CLIENTS_FILE` | Path to the clients file | **required** |
+| `INTELLIROUTE_DEFAULT_TIMEOUT_S` | Per-attempt provider timeout | `30` |
+| `INTELLIROUTE_RETRY_COUNT` | Same-model retries for transient errors (0–2) | `1` |
+| `INTELLIROUTE_LOG_LEVEL` | Log level | `INFO` |
+| `INTELLIROUTE_HOST`, `INTELLIROUTE_PORT` | Bind address | `0.0.0.0`, `8000` |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, … | Provider credentials, named by each model's `api_key_env` | unset |
+
+`.env` is supported for local development only and is git-ignored. `.env.example` is committed with
+empty values.
