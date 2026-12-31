@@ -71,10 +71,9 @@ redefined. A reviewer who sees any relaxation of a MUST as a redefinition may in
 2. ✅ `constitution.md` was updated to 1.1.0, with a Sync Impact Report. Commit it in its own
    pull request (or its own commit), separate from feature work.
 3. ✅ Checklist item CHK026 is resolved. Feature 001 complies with Principle V under the
-   phased-adoption clause, once the follow-up spec below is committed (tasks.md Gate G1).
+   phased-adoption clause; the follow-up spec below is committed (tasks.md Gate G1).
 4. ⏳ Open follow-up, required by the clause: the Gateway Metrics and Distributed Tracing feature
    spec was created as a stub on 2026-12-31 at
    [specs/002-gateway-observability/spec.md](../002-gateway-observability/spec.md).
-   - It must be **committed** so that it is tracked (Gate G1 in tasks.md), which is still
-     pending.
-   - It must be **completed** before any production deployment that serves external traffic.
+   - ✅ It is **committed**, so it is tracked: commit `343adbe` (Gate G1 in tasks.md).
+   - ⏳ It must be **completed** before any production deployment that serves external traffic.

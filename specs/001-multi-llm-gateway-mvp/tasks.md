@@ -13,7 +13,7 @@ description: "Dependency-ordered implementation tasks for the Intelligent Multi-
 **Prerequisites**: plan.md (required), spec.md (required for user stories), research.md, data-model.md, contracts/
 
 **Governance**: constitution v1.1.0. Principle V is satisfied by the phased-adoption clause
-(spec FR-007.5) once Pre-Implementation Gate G1 holds. Prometheus and Langfuse are **not** part of
+(spec FR-007.5); Pre-Implementation Gate G1 is satisfied. Prometheus and Langfuse are **not** part of
 these tasks; they belong to the deferred feature
 [specs/002-gateway-observability/spec.md](../002-gateway-observability/spec.md). The approved
 deviations D-1 to D-4 are recorded in plan.md Complexity Tracking.
@@ -60,9 +60,9 @@ implementation.
 
 | Gate | Requirement | Source | Status |
 |------|-------------|--------|--------|
-| G1 | The tracked metrics-and-tracing feature specification `specs/002-gateway-observability/spec.md` ("Gateway Metrics and Distributed Tracing") exists **and is committed to the repository**, so it is tracked. Verify with `git ls-files specs/002-gateway-observability/spec.md`, which must print the path. | Constitution v1.1.0 Principle V, phased-adoption condition 4; plan.md Constitution Check row V | ⏳ **Not yet satisfied** (checked 2026-12-31): the file exists in the working tree but is **untracked**. Commit it, then update this status. |
+| G1 | The tracked metrics-and-tracing feature specification `specs/002-gateway-observability/spec.md` ("Gateway Metrics and Distributed Tracing") exists **and is committed to the repository**, so it is tracked. Verify with `git ls-files specs/002-gateway-observability/spec.md`, which must print the path. | Constitution v1.1.0 Principle V, phased-adoption condition 4; plan.md Constitution Check row V | ✅ **Satisfied** (verified 2026-12-31): committed in `343adbe` ("docs: apply analysis remediation decisions and add observability spec stub (002)"); `git ls-files` prints the path. |
 
-- Don't start T001 until G1 is satisfied.
+- G1 is satisfied, so T001 may start.
 - If G1 stops holding (the file is deleted or renamed, or the feature is abandoned without a
   replacement), **stop implementation**. Without it, the constitution no longer allows this MVP
   to defer Prometheus and Langfuse.
@@ -779,7 +779,8 @@ milestone, with the milestone's Independent Test output in the description.
   Prometheus and Langfuse (deferred to feature 002), hot reload, admin APIs, gateway-executed
   tools, Kubernetes (spec §Out of Scope).
 - **Open items carried into implementation**:
-  - Pre-Implementation Gate G1: commit `specs/002-gateway-observability/spec.md` before T001;
+  - Pre-Implementation Gate G1 is satisfied (002 spec committed in `343adbe`). Keep that file in
+    the repository until this feature is merged;
   - the human labeling of the evaluation dataset, which gates only T036 part (b) and the SC-004
     accuracy assertion;
   - the other unresolved `checklists/gateway.md` items don't block any task.
