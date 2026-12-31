@@ -137,6 +137,10 @@ structured-output signal, since `RoutingRequest` carries only `structured_output
 `model_id: str`, `eligible: bool`, `exclusion: ExclusionReason or None`,
 `priority: int or None`, `estimated_cost_usd: Decimal or None`.
 
+`estimated_cost_usd` is the exact, unrounded `Decimal` from spec FR-005.7:
+`(estimated_input_tokens × input_price_per_mtok + reserved_output_tokens × output_price_per_mtok) / 1_000_000`.
+It is never computed through `float`. Ranking compares these exact values.
+
 ### 2.8 `RoutingDecision`
 
 | Field | Type | Notes |
@@ -146,10 +150,10 @@ structured-output signal, since `RoutingRequest` carries only `structured_output
 | `mode` | `"auto"` or `"explicit"` | |
 | `selected` | `ModelDefinition` | Present only when a model was selected. |
 | `deciding_factor` | `DecidingFactor` | |
-| `candidates` | `tuple[CandidateEvaluation, ...]` | All models, in `model_id` order. |
-| `considered_count` | `int` | Authorized candidates (after step 1). Restricted models are never counted here. |
+| `candidates` | `tuple[CandidateEvaluation, ...]` | Automatic: all models, in `model_id` order. Explicit: only the named model (research R8). |
+| `considered_count` | `int` | Authorized candidates (after step 1). Restricted models are never counted here. Explicit: always 1. |
 | `excluded_counts` | `Mapping[ExclusionReason, int]` | Steps 2–5 only (client-facing). |
-| `policy_restricted_count` | `int` | **Operator-only**: written to the log record, never serialized to clients. |
+| `policy_restricted_count` | `int` | **Operator-only**: written to the log record, never serialized to clients. Explicit: 0, because no other model is evaluated. |
 | `reason` | `str` | Human-readable explanation (FR-005.5). |
 
 A `RoutingDecision` exists only when routing succeeded. When routing fails, the domain raises
@@ -160,16 +164,42 @@ one of these errors (spec FR-005.2):
 | `NoAvailableModelsError` | step 0 |
 | `ModelNotFoundError` | step 1, explicit request |
 | `NoAuthorizedModelsError` → 403 `no_eligible_model` | step 1, automatic routing |
-| `UnsupportedCapabilityError(unsatisfied: frozenset[Capability])` | step 2 |
-| `NoEligibleModelError(excluded_counts)` | steps 3–5 |
+| `UnsupportedCapabilityError(unsatisfied: frozenset[Capability])` | step 2. Automatic: research R6. Explicit: the required capabilities missing from the named model (research R8). |
+| `NoEligibleModelError(excluded_counts)` | steps 3–5. Explicit: a single entry, `unavailable` or `context_window_exceeded` (research R8). |
 
 **Reason template** (deterministic):
 
 ```text
-Classified as <classification> (<matched rules>); required capabilities: <sorted list>.
-<considered> authorized candidate(s) considered; excluded: <reason>=<n>, ... .
+Classified as <classification> (<matched rules>); required capabilities: <capabilities>.
+<considered> authorized candidate(s) considered; excluded: <exclusions>.
 Selected <model_id> by <deciding_factor> (priority <p>, est. cost $<c>).
 ```
+
+Formatting rules (exact; T039 asserts complete strings):
+
+- The three sentences are joined by single spaces into one line.
+- `<classification>` and `<deciding_factor>` are the enum values (for example
+  `complex_reasoning`, `cost_tiebreak`).
+- `<matched rules>`: `ClassificationResult.matched_rules` joined with `", "`, in the classifier's
+  order (never re-sorted).
+- `<capabilities>`: the required capability values sorted alphabetically, joined with `", "`.
+- `<considered>`: `considered_count`.
+- `<exclusions>`: `<reason>=<n>` entries for steps 2–5 in `ExclusionReason` enum order, joined
+  with `", "`. Reasons with a zero count are left out, and the text is `none` when nothing was
+  excluded. `policy_restricted` never appears.
+- `<p>`: the selected model's priority for the classification. Explicit requests show `n/a`,
+  because priority plays no part in explicit selection (FR-001.3).
+- `<c>`: the selected candidate's exact `estimated_cost_usd` quantized with `Decimal` to exactly
+  six decimal places (`Decimal("0.000001")`, the default `ROUND_HALF_EVEN`), with no `float`
+  conversion, for example `0.003072`. Rounding is for display only; ranking uses exact values.
+
+Example (automatic; a one-message `hello` request, 6 estimated input tokens, from a `general`
+client against `tests/fixtures/models.test.yaml`):
+`Classified as simple (default); required capabilities: chat. 14 authorized candidate(s) considered; excluded: unavailable=2, not_configured_for_classification=1. Selected mock-general by priority (priority 100, est. cost $0.000000).`
+
+Example (explicit `mock-alpha` from an `internal-only` client; tools present, 42 estimated input
+tokens, default 1,024-token reserve, so (42 × 1.00 + 1024 × 2.00) / 1,000,000):
+`Classified as moderate (tools); required capabilities: chat, tool_calling. 1 authorized candidate(s) considered; excluded: none. Selected mock-alpha by explicit_request (priority n/a, est. cost $0.002090).`
 
 Client-facing explanations and errors never mention policy-restricted models (not by name, and
 not as a count). The only model id that appears is the selected model.

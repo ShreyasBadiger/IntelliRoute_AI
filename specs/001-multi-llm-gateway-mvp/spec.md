@@ -691,8 +691,10 @@ confirm that each produces exactly one structured routing record with all requir
     message; plus 85 tokens per image part.
   - **Reserved output tokens** = `max_completion_tokens` if present, otherwise `max_tokens`,
     otherwise the configurable default output reserve (default 1,024).
-  - **Estimated request cost** = estimated input tokens × input price + reserved output tokens ×
-    output price. Prices are in USD per 1 million tokens.
+  - **Estimated request cost** (USD) = (estimated input tokens × input price + reserved output
+    tokens × output price) ÷ 1,000,000. Prices are in USD per 1 million tokens. The calculation
+    uses exact decimal arithmetic, with no floating-point conversion; ranking compares the exact
+    values, and only displayed costs are rounded (data-model §2.8).
 
 **FR-006 — Multi-Provider Integration**
 

@@ -388,30 +388,59 @@ US3 acceptance scenario (1–12), with no HTTP layer and no provider.
   - step 2: → `UnsupportedCapabilityError` when only a *restricted* model has the capability; when authorized models together have every capability but no single one has all of them, `unsatisfied` lists the whole combination;
   - steps 3–5: an authorized, capable model that is unavailable, not configured for the classification, or whose context window is too small → `NoEligibleModelError`;
   - each excluded model records exactly the first rejecting step's `ExclusionReason`;
-  - step 4 is skipped for explicit requests.
+  - step 4 is skipped for explicit requests;
+  - **explicit requests** (research R8; analysis finding U3), using an authorized named model:
+    - authorization runs first: the unknown-model and unauthorized-model 404s are identical, and the unauthorized id appears nowhere in the error;
+    - only the named model is evaluated: no other model appears in `candidates`, and `considered_count == 1`;
+    - a named model that lacks a required capability → `UnsupportedCapabilityError` whose `unsatisfied` is exactly the required capabilities missing from that model, even when another authorized model has them (no fallback);
+    - a named model that is unavailable → `NoEligibleModelError` with `excluded_counts == {unavailable: 1}`;
+    - a named model whose context window is too small → `NoEligibleModelError` with `excluded_counts == {context_window_exceeded: 1}`.
 - [ ] T038 [P] [US3] Write `tests/unit/domain/test_ranking.py`:
   - the highest priority wins;
   - equal priority → lower `CandidateEvaluation.estimated_cost_usd` wins (Decimal formula from spec FR-005.7);
+  - **cost units** (analysis finding U2): `estimate_cost` returns USD as an exact `Decimal`, `(input_tokens × input_price_per_mtok + reserved_output × output_price_per_mtok) / 1_000_000`. For example, 1,000 input tokens at `3.00` plus 1,024 reserved at `15.00` gives `Decimal("0.01836")`. The result is never a `float`, and costs that differ only beyond the sixth decimal place still rank by their exact values;
   - equal cost → ascending `model_id`;
   - `DecidingFactor` detection for `priority`, `cost_tiebreak`, `identifier_tiebreak`, `single_candidate`, and `explicit_request`.
 - [ ] T039 [P] [US3] Write `tests/unit/domain/test_explanation.py`:
-  - the reason follows the data-model §2.8 template;
-  - it includes the classification, matched rules, sorted required capabilities, authorized considered count, per-reason counts for steps 2–5, and the deciding factor (spec FR-005.5);
+  - the reason follows the data-model §2.8 template and formatting rules **exactly**, asserted as complete strings (analysis finding U1). This includes both §2.8 examples;
+  - it includes the classification, matched rules (joined with `", "` in classifier order), sorted required capabilities, authorized considered count, per-reason counts for steps 2–5 (in `ExclusionReason` order, zero counts left out, `none` when empty), and the deciding factor (spec FR-005.5);
+  - the cost is shown to exactly six decimal places (`$0.000000`, `$0.002090`, and a value that needs rounding);
+  - explicit requests show `priority n/a`;
   - the text contains **no** restricted model ids and no `policy_restricted` count;
   - identical inputs produce identical strings.
 - [ ] T040 [US3] Write `tests/unit/domain/test_router.py`:
   - `RoutingEngine.route` covers US3 scenarios 6–12 using the `models.test.yaml` registry;
-  - **determinism (SC-003)**: 1,000 repetitions per request, plus a registry built from the reversed YAML order, give an identical `RoutingDecision.selected` and `RoutingDecision.reason`;
+  - **determinism (SC-003; analysis finding C1)**: load all 80 requests from `tests/fixtures/classification_eval.yaml` with `tests/support/eval_dataset.py` (`load_dataset`, `routing_request`). Route each request 1,000 times for a `general` caller, then again against a registry built from the reversed model order. Every run must give an identical `RoutingDecision.selected` and `RoutingDecision.reason`; a request that raises a routing error must raise the same error type and message every time. Only the request entries are used, not the labels;
   - `RoutingDecision.policy_restricted_count` is populated but excluded from `reason`;
-  - explicit requests produce `deciding_factor == explicit_request`.
+  - explicit requests produce `deciding_factor == explicit_request`, `considered_count == 1`, `policy_restricted_count == 0`, `candidates` holding only the named model, and `priority n/a` in the reason (research R8).
+
+  Depends on T036 **part (a)** only (the dataset entries and `tests/support/eval_dataset.py`); it doesn't wait for the labeling sign-off in T036 part (b).
 
 ### Implementation for Milestone 4
 
-- [ ] T041 [P] [US3] Implement `evaluate_candidates(...)` in `src/intelliroute/domain/eligibility.py`. It runs steps 0–5 in order, returns `CandidateEvaluation` items, and raises the step-specific errors from T011. Makes T037 pass. Depends on T012, T033, T035.
-- [ ] T042 [P] [US3] Implement `estimate_cost(model, input_tokens, reserved_output)` and `rank(candidates, classification) -> (selected, DecidingFactor)` in `src/intelliroute/domain/ranking.py`. The sort key is `(-priority, estimated_cost, model_id)` (research R7). Makes T038 pass.
-- [ ] T043 [P] [US3] Implement `build_reason(...)` in `src/intelliroute/domain/explanation.py` using the deterministic template from data-model §2.8. It counts authorized models only. Makes T039 pass.
+- [ ] T041 [P] [US3] Implement `evaluate_candidates(...)` in `src/intelliroute/domain/eligibility.py`. It runs steps 0–5 in order, returns `CandidateEvaluation` items, and raises the step-specific errors from T011 (existing classes and HTTP mappings are unchanged). In explicit mode it follows research R8: authorization first, then only the named model is evaluated against steps 2, 3, and 5, with no fallback. `unsatisfied` is the set of required capabilities missing from that model. Makes T037 pass. Depends on T012, T033, T035.
+- [ ] T042 [P] [US3] Implement `estimate_cost(model, input_tokens, reserved_output) -> Decimal` and `rank(candidates) -> (selected, DecidingFactor)` in `src/intelliroute/domain/ranking.py`:
+  - `estimate_cost` returns USD as an exact `Decimal`: `(input_tokens × input_price_per_mtok + reserved_output × output_price_per_mtok) / 1_000_000` (spec FR-005.7, data-model §2.7), with no `float` conversion;
+  - the sort key is `(-priority, estimated_cost_usd, model_id)` over the exact, unrounded values (research R7);
+  - `rank` takes no `classification` argument (analysis finding L3), because each `CandidateEvaluation.priority` already holds the priority for the request's classification (filled in by T041).
+
+  Makes T038 pass.
+- [ ] T043 [P] [US3] Implement `build_reason(...)` in `src/intelliroute/domain/explanation.py` using the deterministic template and formatting rules from data-model §2.8:
+  - `", "` joins;
+  - matched rules in classifier order;
+  - exclusions in `ExclusionReason` order, with zero counts left out, or `none`;
+  - six-decimal `Decimal` cost;
+  - `priority n/a` for explicit requests.
+
+  It counts authorized models only, and names no model other than the selected one. Makes T039 pass.
 - [ ] T044 [US3] Implement `RoutingEngine.route(request: RoutingRequest, client: ClientContext, rules: RoutingRules) -> RoutingDecision` in `src/intelliroute/domain/router.py`: steps a–h of the plan.md §Routing workflow, combining T034, T035, T041, T042, and T043. Makes T040 pass. Depends on T034, T035, T041, T042, T043.
-- [ ] T045 [US3] Write `tests/eval/test_routing_eligibility.py` (SC-005): route all 80 evaluation-dataset requests for 3 caller policy profiles against `tests/fixtures/models.test.yaml`, and assert 0 selections that are unavailable, lack a required capability, exceed the context window, or are unauthorized. The test needs only the request entries, not the labels. Depends on T044 and on T036 **part (a)** only; it doesn't wait for the labeling sign-off in T036 part (b) (analysis finding P1).
+- [ ] T045 [US3] Write `tests/eval/test_routing_eligibility.py` (SC-005):
+  - route all 80 evaluation-dataset requests against `tests/fixtures/models.test.yaml` for **3 caller policy profiles: `general`, `internal-only`, and `text-only`** (analysis finding L1);
+  - build each request with the shared helper `tests/support/eval_dataset.routing_request`, not a second mapping (analysis finding L2);
+  - assert 0 selections that are unavailable, lack a required capability, exceed the context window, or are unauthorized for the profile;
+  - a routing error counts as "no selection". Only the documented step 2–5 routing errors (`UnsupportedCapabilityError`, `NoEligibleModelError`) are accepted, for example image or tool requests under `text-only`; any other exception fails the test.
+
+  The test needs only the request entries, not the labels. Depends on T044 and on T036 **part (a)** only; it doesn't wait for the labeling sign-off in T036 part (b) (analysis finding P1).
 
 **Checkpoint**: User Story 3's routing logic is complete and fully verified in the domain layer
 (spec SC-003 and SC-005).
@@ -635,7 +664,12 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   - the image limit at 0 and 1;
   - `user` appears only in `ProviderRequest`;
   - `RoutingRequest.user_texts` has only user-role text;
-  - unknown fields never reach `ProviderRequest.params`.
+  - unknown fields never reach `ProviderRequest.params`;
+  - **Phase 3 mapping (analysis finding C2)**:
+    - data-model.md `RoutingRequest.text_part_chars` holds one character count per text part across **all** roles (`system`, `developer`, `user`, `assistant`, `tool`), for both string and list content;
+    - `RoutingRequest.image_count` counts `image_url` content parts;
+    - `RoutingRequest.max_output_tokens` is filled with `select_max_output_tokens` (T033): `max_completion_tokens` takes precedence over `max_tokens`, and the value is `None` when neither is set;
+    - for a sample of evaluation-dataset entries, `to_domain(...)` produces the same `RoutingRequest` as the shared test helper `tests/support/eval_dataset.routing_request`, so the helper used by T040 and T045 stays faithful to the real mapper.
 
   Depends on T013, T057, T058, T061, T063.
 - [ ] T065 [P] [US1] Write `tests/integration/test_chat_completions.py`:
@@ -881,7 +915,7 @@ Phase 1 Setup (M1a)
 - **Phase 2**: T008 first; then T009, T011, T015, T016, T019, and T025 in parallel; then T010, T012, and T026 in parallel; then T013 (after T010 and T011 are complete); then T014, T017, and T018 in parallel. (A1) After T029: T084, then T085.
 - **Phases 3–4 and Phase 5 are independent tracks** after Phase 2. One developer can build classification and routing while another builds the executors and retry.
 - **Phase 3**: tests T030, T031, and T032 together; then T033 and T035 together.
-- **Phase 4**: tests T037, T038, and T039 together; then T041, T042, and T043 together.
+- **Phase 4**: tests T037, T038, and T039 together; then T041, T042, and T043 together. T040 and T045 need only T036 part (a), which is done, never the labels from part (b).
 - **Phase 5**: tests T046–T049 together; then T050, T051, and T053 together.
 - **Phase 6**: T054, T055, T058, T059, T062, and T068 can all start once their dependencies are done; after T064, the test tasks T065, T066, T067, T071, T072, and (A1) T086 run together.
 - **Phase 7**: T073 first; (A1) T087 alongside T073, or right after it; then T074 and T075 (T075 needs T087); T076–T081 run in parallel with them.

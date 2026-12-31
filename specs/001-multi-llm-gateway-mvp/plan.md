@@ -248,6 +248,8 @@ POST /v1/chat/completions
     c. step 0: registry.available_count() == 0                       → NoAvailableModelsError (503 no_available_models)
     d. step 1: authorized = registry.authorized_for(client.policies)
          explicit: model unknown or not in authorized                → ModelNotFoundError (404, identical bodies)
+         explicit and authorized: only the named model goes on to steps 2, 3, 5 (no step 4,
+           no ranking, no fallback; considered_count = 1; research R8)
          auto: authorized empty                                       → NoAuthorizedModelsError (403 no_eligible_model)
     e. step 2: keep authorized models having all required caps;
          none                                                         → UnsupportedCapabilityError (422)

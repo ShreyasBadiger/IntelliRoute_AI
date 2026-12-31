@@ -161,7 +161,8 @@ alternatives that were rejected.
       configured** model (availability is ignored at this step) supports the whole required set.
       The error names the required capabilities that no authorized model offers. If each
       capability exists on some authorized model but no single model has all of them, the error
-      says so and lists the whole combination.
+      says so and lists the whole combination. This describes automatic routing; for an explicit
+      request the candidate set is the one named model, and `unsatisfied` is defined in R8.
 - **Rationale**: Applies the resolution of CHK020. 503 means the gateway can't currently serve
   anything; 422 means *this caller's* request can never be satisfied by the models it may use.
 - **Information disclosure**: capabilities are evaluated over the caller's authorized models only,
@@ -187,8 +188,11 @@ alternatives that were rejected.
     so this is a total order.
   - The registry is sorted by `model_id` when it is loaded, so the order in the YAML file has no
     effect (spec FR-005.4).
-  - `estimated_cost = est_input × input_price + reserved_output × output_price` (prices are per
-    1M tokens).
+  - `estimated_cost_usd = (est_input × input_price + reserved_output × output_price) / 1_000_000`
+    (prices are USD per 1M tokens; spec FR-005.7). It uses `Decimal` arithmetic throughout, with
+    no `float` conversion. Ranking compares the exact, unrounded value; dividing every cost by the
+    same constant doesn't change the order, so ranking behavior is unchanged. Only the routing
+    reason rounds it, to six decimal places (data-model §2.8).
   - The explanation names the deciding factor:
     - `priority` if the top model's priority is strictly higher than the runner-up's;
     - otherwise `cost_tiebreak` if its cost is strictly lower;
@@ -202,13 +206,25 @@ alternatives that were rejected.
 ## R8. Explicit model requests (`model` ≠ `auto`)
 
 - **Decision**:
-  - After step 0, if the model id is unknown **or** not authorized for the caller, the gateway
-    returns HTTP 404 `model_not_found`. The message, type, and code are byte-for-byte identical
-    in both cases apart from `request_id`.
-  - Otherwise steps 2, 3, and 5 apply to that single model (step 4 is skipped, because the client
-    chose the model): a missing capability → 422, unavailable or context exceeded → 503
-    `no_eligible_model`. The deciding factor is `explicit_request`.
-  - The request is still classified, for metadata.
+  - Step 0 runs first, as for automatic routing: an empty or all-unavailable registry gives 503
+    `no_available_models`.
+  - Step 1, authorization, always runs next. If the model id is unknown **or** not authorized for
+    the caller, the gateway returns HTTP 404 `model_not_found`. The message, type, and code are
+    byte-for-byte identical in both cases apart from `request_id`, so a restricted model id is
+    never confirmed or exposed.
+  - Otherwise **only the named model** is evaluated, and steps 2, 3, and 5 apply to it (step 4 is
+    skipped, because the client chose the model). No other model is evaluated, ranked, or
+    substituted, and there is no fallback:
+    - step 2: if it lacks a required capability → 422 `unsupported_capability`, with
+      `UnsupportedCapabilityError.unsatisfied` = the required capabilities missing from the named
+      model;
+    - step 3: if it is unavailable → 503 `no_eligible_model`, `excluded_counts = {unavailable: 1}`;
+    - step 5: if its context window is too small → 503 `no_eligible_model`,
+      `excluded_counts = {context_window_exceeded: 1}`.
+  - On success: `considered_count = 1`, `excluded_counts` is empty, `candidates` holds only the
+    named model's evaluation, `policy_restricted_count = 0` (no other model is evaluated), and the
+    deciding factor is `explicit_request`. The reason shows `priority n/a` (data-model §2.8).
+  - The request is still classified, for metadata and to resolve required capabilities.
 - **Rationale**: This follows FR-001.3 and the "never silently substitute" edge case. Returning
   404 matches OpenAI's own behavior for unknown models, and avoids leaking which restricted models
   exist (constitution Principle II, CHK021).
