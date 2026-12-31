@@ -97,7 +97,7 @@ reports `ok` because mock models exist.
 ```python
 # tests/integration/test_health.py (example — not part of the suite)
 async def test_groq_without_key_does_not_degrade_health(app_factory):
-    app = await app_factory()                       # models.test.yaml, keys cleared by fixture
+    app = await app_factory()  # models.test.yaml, keys cleared by fixture
     groq = app.state.registry.get("test-groq-free")
     assert groq is not None and not groq.available
     assert groq.availability_reason.value == "credentials_missing"

@@ -56,7 +56,9 @@ Every enum is a `StrEnum`, so values serialize directly to JSON and compare equa
 
 ```python
 model = registry.get("mock-general")
-model.priorities[Classification.SIMPLE] = 999   # TypeError: 'mappingproxy' object does not support item assignment
+model.priorities[Classification.SIMPLE] = (
+    999  # TypeError: 'mappingproxy' object does not support item assignment
+)
 ```
 
 Without this, one request could silently change routing for every later request.
@@ -91,9 +93,9 @@ text** — only the category, class name, HTTP status and `Retry-After`. Its `re
 
 ```python
 registry = ModelRegistry(models, policies)
-registry.get("mock-general")            # O(1) dict lookup, or None
-registry.available_count()              # O(n)
-registry.authorized_for({"general"})    # O(n), returns models in model_id order
+registry.get("mock-general")  # O(1) dict lookup, or None
+registry.available_count()  # O(n)
+registry.authorized_for({"general"})  # O(n), returns models in model_id order
 ```
 
 **Algorithm**: the constructor sorts models by `model_id` (O(n log n), once at startup) and builds
