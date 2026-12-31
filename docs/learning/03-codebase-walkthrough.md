@@ -2,7 +2,9 @@
 
 A guided tour of every implemented module, in dependency order (inner → outer). Keep the code
 open beside this guide. Architecture context is in [02](02-system-architecture.md); runtime flow
-in [04](04-request-lifecycle.md). Status tags: ✅ implemented, 🟡 partial, 📋 planned.
+and the routing algorithms (inputs, steps, edge cases) are in [04](04-request-lifecycle.md). This
+guide covers code structure: functions, signatures, and implementation details. Status tags:
+✅ implemented, 🟡 partial, 📋 planned.
 
 ---
 
@@ -22,7 +24,7 @@ Every enum is a `StrEnum`, so values serialize directly to JSON and compare equa
 | `Capability` | `chat`, `structured_output`, `tool_calling`, `vision`, `advanced_reasoning`, `long_context` | Model abilities / request needs |
 | `Provider` | `openai`, `anthropic`, `gemini`, `groq`, `openrouter`, `vllm`, `mock` | Executor dispatch + credential binding |
 | `BillingTier` | `free`, `paid` | Paid-model authorization (FR-010.5); never a routing input |
-| `ExclusionReason` | `policy_restricted` … `context_window_exceeded` | **Declared in evaluation order** — the planned eligibility pipeline relies on this order |
+| `ExclusionReason` | `policy_restricted` … `context_window_exceeded` | **Declared in evaluation order**: `eligibility.py` checks steps in this order, and `explanation.py` lists exclusion counts in this order |
 | `ExecutionStatus` | `success` … `internal_error` | Final request outcome in the routing record |
 | `ProviderErrorCategory` | `transient_timeout`, `transient`, `permanent` | Retry decisions (first two are "retryable") |
 | `MockBehaviorKind` | `echo`, `fixed`, `timeout`, `connection_error`, `transient`, `rate_limited`, `error`, `transient_then_success`, `no_usage`, `malformed` | Deterministic test providers |
@@ -37,7 +39,8 @@ Every enum is a `StrEnum`, so values serialize directly to JSON and compare equa
   Mapping[Classification, int]`, `allowed_policies: frozenset[str]`, `available` +
   `availability_reason`, `billing`, `execution: ExecutionTarget` (infrastructure-only details,
   `repr=False`).
-  * `__post_init__` enforces data-model §2.1: id pattern `^[a-z0-9][a-z0-9._-]{0,63}$`, `chat` in
+  * `__post_init__` enforces data-model §2.1: id pattern `^[a-z0-9][a-z0-9._-]{0,63}$` and never
+    the reserved `AUTO_MODEL_ID` (`"auto"`, spec FR-001.2), `chat` in
     capabilities, positive context window, non-negative prices, priorities 0–1000, non-empty
     policies, positive timeout, `available` consistent with `availability_reason`, and zero prices
     for `billing=free` on non-mock providers.
@@ -65,13 +68,20 @@ Without this, one request could silently change routing for every later request.
 
 ### 1.3 `routing_types.py` — per-request entities (T010)
 
-Data carriers for the planned router: `RoutingRequest` (only the request facts routing may see —
-`user_texts` for keyword rules, counts, `has_tools`, `structured_output_requested`,
-`max_output_tokens`; **never** the client `user` field), `ClassificationResult`,
-`CandidateEvaluation`, `RoutingDecision`, `TokenUsage`, `AssistantMessage`, `ExecutionResult`
-(`attempt_latency_ms` is the duration of *one* provider attempt).
+Data carriers for the router:
 
-🟡 These types exist and are type-checked, but nothing produces them yet (T033–T044, T051).
+* `RoutingRequest`: only the request facts routing may see. That's `user_texts` (user-role text,
+  for keyword rules only), `text_part_chars` (one character count per text part across **all**
+  roles), `message_count`, `turn_count`, `image_count`, `has_tools`,
+  `structured_output_requested`, and `max_output_tokens`. It **never** holds the client `user`
+  field.
+  * `all_text_chars` is a derived property (the sum of `text_part_chars`). The per-part tuple
+    replaced a stored total in Phase 3, because FR-005.7 rounds ⌈chars/4⌉ *per part* and a total
+    can't reproduce that (two 5-character parts are 2 + 2 = 4 tokens, but ⌈10/4⌉ = 3).
+* `ClassificationResult`, `CandidateEvaluation` and `RoutingDecision` ✅ are produced by the
+  router (§1.7–§1.13).
+* `TokenUsage`, `AssistantMessage` and `ExecutionResult` 📋 will be produced by the executors
+  (T050–T052). `ExecutionResult.attempt_latency_ms` is the duration of *one* provider attempt.
 
 ### 1.4 `errors.py` — typed failure outcomes (T011)
 
@@ -112,6 +122,95 @@ than raising, so callers decide the HTTP semantics.
   `messages`, `params` and `user` are `repr=False`, so `logger.info(f"{req}")` can't leak a prompt.
 * `ModelExecutor` protocol — `async execute(model, request, timeout_s) -> ExecutionResult`.
 * `Clock` protocol + `SystemClock` (`time.monotonic`, `asyncio.sleep`).
+
+### 1.7 `tokens.py` — token estimation (T033) ✅
+
+* Constants `CHARS_PER_TOKEN = 4`, `MESSAGE_OVERHEAD_TOKENS = 4`, `IMAGE_TOKENS = 85`.
+* `TokenEstimator` protocol (`estimate_input_tokens(request) -> int`) and the default
+  `HeuristicTokenEstimator`. The ceiling is written `-(-chars // 4)`: integer-only, so there's
+  no float rounding.
+* `select_max_output_tokens(max_completion_tokens, max_tokens)`: the precedence helper that the
+  API mapper (📋 T064) will use to fill `RoutingRequest.max_output_tokens`.
+* `reserved_output_tokens(request, rules)`: the request's value, else
+  `rules.default_output_reserve_tokens`.
+
+### 1.8 `classification.py` — `RuleBasedClassifier` (T034) ✅
+
+* `RuleBasedClassifier(estimator=None).classify(request, rules) -> ClassificationResult`. The
+  estimator is injectable; tests pass a fixed one to force a token count.
+* `_keyword_pattern(keyword)` (cached with `lru_cache`) compiles `\bword\s+word\b` with
+  `re.IGNORECASE`. Each keyword is compiled once, and `\s+` lets a phrase span any whitespace.
+* `_matched_keywords(...)` first runs a cheap substring **prefilter** on case-folded text
+  (`_fold`, `_prefilter_needle`). It skips the regex only when the keyword's first word can't be
+  present, so the regex still makes every final decision. Why this is provably safe is decision
+  D20 in [05](05-technical-decisions.md).
+* Every rule is evaluated, so `matched_rules` lists all that fired, grouped in precedence order.
+  The strings are `response_format`, `keyword:<kw>`, `tokens>=<n>`, `turns>=<n>`, `tools`,
+  `images`, or `("default",)` when nothing fired. Duplicates are removed with `dict.fromkeys`,
+  which keeps the first occurrence in order.
+
+### 1.9 `capabilities.py` — `resolve_required_capabilities` (T035) ✅
+
+A 15-line pure function: `{chat}`, plus the configured mapping for the classification (looked up
+with `.get`, so a missing key means "nothing extra"), plus `tool_calling`, `vision`, or
+`long_context` when the request needs them. It returns a `frozenset`.
+
+### 1.10 `eligibility.py` — `evaluate_candidates` (T041) ✅
+
+```python
+evaluation = evaluate_candidates(
+    registry, client, requested_model, classification, required, input_tokens, reserved_output
+)
+evaluation.mode  # "auto" or "explicit"
+evaluation.candidates  # tuple[CandidateEvaluation, ...]
+evaluation.eligible  # the candidates with no exclusion
+evaluation.considered_count, evaluation.excluded_counts, evaluation.policy_restricted_count
+```
+
+* Step 0 is checked first; then `requested_model == AUTO_MODEL_ID` selects `_evaluate_auto` or
+  `_evaluate_explicit`.
+* `_first_exclusion` runs steps 2–5 in order for one model and returns the first failing
+  `ExclusionReason`, or `None`. A `check_priority` flag turns step 4 off for explicit requests.
+* `_evaluation` builds the `CandidateEvaluation`. Only eligible candidates get an
+  `estimated_cost_usd` (via `ranking.estimate_cost`); excluded ones get `None`.
+* `_client_facing_counts` counts exclusions for steps 2–5 only, in `ExclusionReason` order, and
+  leaves out zeros. `policy_restricted` is never in this mapping; it lives only in
+  `policy_restricted_count`, which is operator-only.
+
+### 1.11 `ranking.py` — `estimate_cost` and `rank` (T042) ✅
+
+* `estimate_cost(model, input_tokens, reserved_output) -> Decimal` multiplies by the per-million
+  prices and then calls `.scaleb(-6)`. That's an exact decimal shift (÷ 1,000,000) with no
+  division rounding and no float.
+* `rank(candidates) -> (CandidateEvaluation, DecidingFactor)` ignores non-eligible candidates,
+  sorts by `(-priority, estimated_cost_usd, model_id)`, and compares the winner with the
+  runner-up to name the deciding factor. It takes no `classification` argument, because each
+  candidate's `priority` is already the priority for this request's classification (analysis
+  finding L3).
+
+### 1.12 `explanation.py` — `build_reason` (T043) ✅
+
+`build_reason(classification, required_capabilities, considered_count, excluded_counts, selected,
+deciding_factor) -> str`:
+
+* `format_cost` quantizes to `COST_QUANTUM = Decimal("0.000001")` with `ROUND_HALF_EVEN` and
+  formats with `format(value, "f")`. The `"f"` matters: `str(Decimal("0E-6"))` would print
+  scientific notation instead of `0.000000`.
+* `CLIENT_FACING_EXCLUSIONS` is every `ExclusionReason` except `policy_restricted`, in enum
+  order.
+* Explicit requests print `priority n/a`.
+
+### 1.13 `router.py` — `RoutingEngine` (T044) ✅
+
+```python
+engine = RoutingEngine(registry)  # optional: RoutingEngine(registry, estimator)
+decision = engine.route(routing_request, client_context, rules)  # RoutingDecision
+```
+
+It chains classify (T034) → capabilities (T035) → `evaluate_candidates` (T041) → `rank` (T042,
+automatic mode only) → `build_reason` (T043). It holds no per-request state, so one instance is
+safe to share across concurrent requests. Any `RoutingError` propagates to the caller, which will
+be the application service in Phase 6 (📋 T061).
 
 ## 2. `src/intelliroute/infrastructure/` ✅
 
@@ -155,6 +254,9 @@ the request's context. Stamping before enqueueing is the only correct place.
 Key pieces:
 
 * `_Strict` base: `extra="forbid"` (unknown keys — e.g. `api_key:` — are errors) and `frozen=True`.
+* `ModelConfig._not_reserved` (a `field_validator` on `id`) rejects the reserved id `auto` with
+  "'auto' is reserved for automatic routing and cannot be a model id". Only the exact value is
+  reserved; `auto-fast` is fine.
 * `ModelConfig._cross_field_rules` (order matters for stable error messages):
   1. `chat` required → 2. `api_key_env` for openai/anthropic/gemini/groq/openrouter →
   3. `api_base` for vllm, no userinfo/query → 4. `mock` block only for mock → 5. mock can't be
@@ -252,6 +354,26 @@ line/column only — the YAML snippet (which could contain a secret) is never ec
 2. Write the message without the offending value.
 3. Add one failing case in `test_config_schemas.py` using `_reject(cls, doc, *fragments)`.
 
+### Recipe D — tune classification (configuration only)
+1. Edit thresholds or keyword lists in `config/routing.yaml` (lowercase, unique, non-empty
+   keywords; `moderate < complex < long_context` token thresholds).
+2. Check the effect on the **dev** split only:
+   `uv run pytest tests/eval/test_classification_accuracy.py -s` prints the dev confusion matrix.
+   Never tune against the holdout split (SC-004); once part (b) has frozen it, its hash check
+   would fail anyway.
+3. Re-run `tests/unit/domain/test_classification.py`. Its tests build their own `RoutingRules`,
+   so they pin the *algorithm*, not your configuration.
+
+### Recipe E — add a new routing signal (code change)
+1. Spec first: add the signal to FR-004.2 (inputs) and FR-004.5 (rules), and the field to
+   data-model §2.5 `RoutingRequest`.
+2. Add the field to `RoutingRequest`; fill it in `api/mappers.py` (📋 T064) and in the test
+   helper `tests/support/eval_dataset.py::routing_request`.
+3. Add the rule in `RuleBasedClassifier.classify` within the right precedence group, with a
+   stable `matched_rules` string.
+4. Add one test per rule plus the mixed-signal pairs in `test_classification.py` (the `SIGNALS`
+   table generates the pairs for you).
+
 ## 6. Exercises
 
 1. Read `ModelConfig._cross_field_rules` and explain why the prefix check is **last**. (Hint: the
@@ -264,3 +386,12 @@ line/column only — the YAML snippet (which could contain a secret) is never ec
    slow terminal? Trace `enqueue`, `take_unreported_drops` and `_maybe_report`.
 4. Implement (on a scratch branch) Recipe A for a fictional provider and confirm which tests force
    you to touch each file.
+5. In `ranking.py`, replace `.scaleb(-6)` with `/ Decimal(1_000_000)` and run
+   `tests/unit/domain/test_ranking.py`. The tests still pass. Explain why both are exact for
+   these magnitudes, and when division could start rounding (hint: the `decimal` context
+   precision is 28 digits). Then revert.
+6. In `eligibility.py::_first_exclusion`, swap the capability and availability checks and run
+   `test_eligibility.py`. Which test fails, and which spec rule (FR-005.2: "each excluded model
+   records the reason for the first step that rejected it") did you break? Why does the 422
+   behavior *not* change? (Hint: look at where `_evaluate_auto` raises
+   `UnsupportedCapabilityError`.)

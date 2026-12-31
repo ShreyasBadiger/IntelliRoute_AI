@@ -1,8 +1,9 @@
 # 04 — Request Lifecycle
 
-This guide follows a request through the system step by step: what runs today (✅) and the
-planned chat path (📋) with its algorithms. Where a step is planned, the algorithm comes from the
-approved spec and tasks; the code does not exist yet.
+This guide follows a request through the system step by step. Status: startup, `/health`, the
+413 limit and logging run today (✅). The routing decision (§6.1–§6.6) is implemented and tested
+in the domain layer (✅). The HTTP chat path around it (authentication, parsing, execution,
+retries) is planned (📋), and its algorithms come from the approved spec and tasks.
 
 ---
 
@@ -155,9 +156,11 @@ sequenceDiagram
 
 The event loop thread never performs file or console I/O (NFR-011, constitution Principle IV).
 
-## 6. Planned: the chat completion lifecycle 📋
+## 6. The chat completion lifecycle (routing ✅, HTTP path 📋)
 
-This is the core of the product (T054–T065). Read it as an implementation blueprint.
+This is the core of the product. The routing engine is implemented (T030–T045); the endpoint,
+authentication, execution and retries are next (T046–T065). Read the planned parts as an
+implementation blueprint.
 
 ```mermaid
 sequenceDiagram
@@ -168,7 +171,7 @@ sequenceDiagram
     participant AUTH as require_client 📋
     participant MAP as mappers.to_domain 📋
     participant SVC as ChatCompletionService 📋
-    participant ENG as RoutingEngine 📋
+    participant ENG as RoutingEngine ✅
     participant RP as RetryPolicy 📋
     participant EX as CompositeExecutor 📋
     participant P as Provider (via LiteLLM)
@@ -198,39 +201,56 @@ sequenceDiagram
     MW-->>C: response
 ```
 
-### 6.1 Algorithm — token estimation (FR-005.7, T030/T033)
-* **Inputs**: every message (all roles), each text part and image part; `max_completion_tokens`,
-  `max_tokens`, `RoutingRules.default_output_reserve_tokens`.
-* **Steps**: input = Σ ⌈chars/4⌉ per text part + 4 per message + 85 per image part. Reserved
-  output = `max_completion_tokens` → `max_tokens` → default 1024.
-* **Output**: `(estimated_input_tokens, reserved_output_tokens)`. O(total characters).
+### 6.1 Algorithm — token estimation ✅ (FR-005.7; `domain/tokens.py`, T030/T033)
+* **Inputs**: `RoutingRequest.text_part_chars` (one count per text part, all roles),
+  `message_count`, `image_count`, `max_output_tokens`, and
+  `RoutingRules.default_output_reserve_tokens`.
+* **Steps**:
+  * input = Σ ⌈chars/4⌉ per text part + 4 × messages + 85 × images;
+  * reserved output = `max_output_tokens`, otherwise the default (1024). The mapper fills
+    `max_output_tokens` with `select_max_output_tokens`, so `max_completion_tokens` takes
+    precedence over `max_tokens`.
+* **Output**: two `int`s. Complexity O(number of text parts); character counting is done once,
+  by the mapper.
+* **Example**: one user message `"hello"` → ⌈5/4⌉ + 4 = **6** tokens. Two 5-character parts →
+  2 + 2 + 8 = 12, not ⌈10/4⌉ + 8 = 11. Rounding is per part.
 * **Why a heuristic, not a tokenizer?** Deterministic, provider-neutral, zero dependencies; errors
   of ±20–30% are absorbed by the output reserve (research R4).
 
-### 6.2 Algorithm — classification (FR-004, T031/T034)
+### 6.2 Algorithm — classification ✅ (FR-004; `domain/classification.py`, T031/T034)
 * **Inputs** (FR-004.2, nothing else): estimated input tokens, user-turn count, structured-output
   signal (`response_format.type` ∈ {`json_object`, `json_schema`}), keyword hits in **user-role
-  text only** (case-insensitive, word boundaries), tools present, images present.
-* **Rules** (FR-004.5), evaluated with fixed precedence **structured extraction → complex reasoning
-  → moderate → simple** (FR-004.4):
+  text only** (case-insensitive, whole words or phrases), tools present, images present.
+* **Steps**: evaluate **every** rule, then pick the first non-empty group in the precedence order
+  **structured extraction → complex reasoning → moderate → simple** (FR-004.4):
 
-  | Bucket | Matches when |
-  |--------|--------------|
-  | structured_extraction | structured-output signal OR extraction keyword |
-  | complex_reasoning | reasoning keyword OR tokens ≥ 2000 OR turns ≥ 8 |
-  | moderate | tokens ≥ 300 OR turns ≥ 3 OR tools OR images |
-  | simple | otherwise |
-* **Output**: `ClassificationResult(classification, matched_rules, estimated_input_tokens)`;
-  `matched_rules` lists every rule that fired (e.g. `keyword:step by step`) for the explanation.
-* **Edge cases**: keywords in `system` prompts are ignored (prevents a system prompt forcing every
-  request into the expensive bucket); mixed signals resolve by precedence.
-* **Complexity**: O(text length × keywords) with precompiled word-boundary regexes.
+  | Bucket | Rule strings that can fire |
+  |--------|----------------------------|
+  | structured_extraction | `response_format`, `keyword:<extraction keyword>` |
+  | complex_reasoning | `keyword:<reasoning keyword>`, `tokens>=2000`, `turns>=8` |
+  | moderate | `tokens>=300`, `turns>=3`, `tools`, `images` |
+  | simple | `default` (only when nothing fired) |
+* **Output**: `ClassificationResult(classification, matched_rules, estimated_input_tokens)`.
+  `matched_rules` lists every rule that fired, groups in precedence order and keywords in
+  configured order, for example
+  `("response_format", "keyword:extract", "keyword:analyze", "tokens>=2000", "tokens>=300")`.
+* **Edge cases**:
+  * keywords in `system`, `developer`, `assistant` or `tool` text are ignored, because only
+    `user_texts` is searched;
+  * `Analyze` and `re-analyze` match `analyze`, but `psychoanalyzed` and `analyzer` don't;
+  * `step  by\nstep` matches the phrase `step by step`, because phrase words are joined with
+    `\s+`;
+  * thresholds are inclusive (`>=`), so exactly 300 tokens is *moderate*.
+* **Complexity**: O(total user-text length × keywords) in the worst case. A substring prefilter
+  skips most regex calls in practice (D20 in [05](05-technical-decisions.md)).
 
-### 6.3 Algorithm — required capabilities (FR-005.1, T032/T035)
+### 6.3 Algorithm — required capabilities ✅ (FR-005.1; `domain/capabilities.py`, T032/T035)
 `{chat}` ∪ `rules.classification_capabilities[classification]` ∪ `{tool_calling}` if tools ∪
 `{vision}` if images ∪ `{long_context}` if tokens ≥ 32,000 → `frozenset[Capability]`.
+Example: a structured request with tools and one image →
+`{chat, structured_output, tool_calling, vision}`.
 
-### 6.4 Algorithm — eligibility pipeline (FR-005.2, T037/T041)
+### 6.4 Algorithm — eligibility pipeline ✅ (FR-005.2, research R6–R8; `domain/eligibility.py`, T037/T041)
 
 Ordered filters; each excluded model records the **first** step that rejected it:
 
@@ -238,27 +258,63 @@ Ordered filters; each excluded model records the **first** step that rejected it
 |------|-------------------|----------------|
 | 0 | (registry-wide) at least one model is available | 503 `no_available_models` |
 | 1 | allowed policies ∩ caller policies ≠ ∅ (explicit: the named model must exist and be authorized) | explicit 404 `model_not_found`; auto 403 `no_eligible_model` |
-| 2 | have every required capability | 422 `unsupported_capability` |
+| 2 | have every required capability (availability ignored) | 422 `unsupported_capability` |
 | 3 | are available | 503 `no_eligible_model` |
 | 4 | have a priority for the classification (auto only) | 503 `no_eligible_model` |
 | 5 | context_window ≥ input estimate + reserved output | 503 `no_eligible_model` |
 
+* **Automatic mode**: every registry model gets a `CandidateEvaluation` (restricted ones with
+  `policy_restricted`). For a 422, `unsatisfied` lists the capabilities no authorized model
+  offers. If each capability exists *somewhere* but no single model has them all, it lists the
+  whole required set.
+* **Explicit mode** (R8): after step 0 and authorization, **only the named model** is evaluated
+  (steps 2, 3, 5; no step 4, no ranking, no fallback). `unsatisfied` = the required capabilities
+  that model lacks. The 503s carry exactly `{unavailable: 1}` or `{context_window_exceeded: 1}`.
+  On success, `considered_count = 1` and `policy_restricted_count = 0`.
+* **Worked example** (`tests/fixtures/models.test.yaml`, `general` caller, `"hello"`): 14 models
+  are authorized. `mock-disabled` and `test-openai-small` → `unavailable`; `mock-reasoner` has no
+  `simple` priority → `not_configured_for_classification`. The other 11 are eligible.
 * **Complexity**: O(n · c) for n models and c capabilities (n is tens).
 * **Security property**: step 1 runs first, so unauthorized models never appear in counts,
-  explanations or errors (Principle II); an explicitly requested forbidden model gets the *same*
-  404 as a nonexistent one.
+  explanations or errors (Principle II). An explicitly requested forbidden model gets the *same*
+  404 as a nonexistent one; only the caller's own input is echoed.
 * **Why 422 vs 503?** 422 means "no authorized model could *ever* do this" (client error); 503
   means "capable models exist but none can serve right now" (server state).
 
-### 6.5 Algorithm — ranking and tie-break (FR-005.3, T038/T042)
-Sort survivors by the key **(−priority[classification], estimated_cost_usd, model_id)** and take
-the first. `estimated_cost = input_tokens × input_price/1e6 + reserved_output × output_price/1e6`
-using `Decimal`. Because model ids are unique, the key is a **total order**, so the result is
-deterministic regardless of config order or timing (FR-005.4). The `DecidingFactor` records which
-component decided (`priority`, `cost_tiebreak`, `identifier_tiebreak`, `single_candidate`,
-`explicit_request`). Complexity O(m log m) for m survivors.
+### 6.5 Algorithm — cost, ranking and tie-break ✅ (FR-005.3, FR-005.7; `domain/ranking.py`, T038/T042)
+* **Cost**: `estimated_cost_usd = (input_tokens × input_price + reserved_output × output_price)
+  / 1,000,000` in exact `Decimal` (prices are USD per million tokens). Example from the test
+  fixture: `mock-alpha` ($1.00 / $2.00), 42 input tokens, 1,024 reserved →
+  (42 + 2,048) / 10⁶ = **$0.002090**.
+* **Ranking**: sort eligible candidates by **(−priority, estimated_cost_usd, model_id)** and take
+  the first. Model ids are unique, so the key is a **total order**: the result can't depend on
+  config order or timing (FR-005.4). Exact costs are compared; rounding happens only for display.
+* **Deciding factor**: `single_candidate` if only one is eligible. Otherwise compare with the
+  runner-up: `priority` if its priority is strictly higher, else `cost_tiebreak` if its cost is
+  strictly lower, else `identifier_tiebreak`. Explicit requests are always `explicit_request`.
+* **Fixture example** (`internal-only` caller):
+  * `"hello"` (simple): `mock-alpha` and `mock-beta` tie on 500, and beta is cheaper →
+    `cost_tiebreak`.
+  * 3 turns (moderate): alpha, beta and gamma tie on 500; beta and gamma also tie on cost →
+    `mock-beta` by `identifier_tiebreak`.
+* Complexity O(m log m) for m eligible models.
 
-### 6.6 Algorithm — retry with an absolute deadline (FR-006.3, FR-009.4, T049/T053)
+### 6.6 Algorithm — the routing reason ✅ (FR-005.5, data-model §2.8; `domain/explanation.py`, T039/T043)
+One line, three sentences, built only from the decision:
+
+```text
+Classified as simple (default); required capabilities: chat. 14 authorized candidate(s) considered; excluded: unavailable=2, not_configured_for_classification=1. Selected mock-general by priority (priority 100, est. cost $0.000000).
+```
+
+* Matched rules are joined with `", "` in classifier order; capabilities are sorted.
+* Exclusions follow `ExclusionReason` order, zeros are left out, and the text is `none` when
+  nothing was excluded. `policy_restricted` never appears.
+* Cost is quantized to exactly six decimals (`ROUND_HALF_EVEN`); explicit requests show
+  `priority n/a`.
+* **Why so strict?** SC-003 compares reasons across 1,000 runs and a reversed config, so any
+  nondeterminism (set iteration order, float formatting) would fail it.
+
+### 6.7 Algorithm — retry with an absolute deadline 📋 (FR-006.3, FR-009.4, T049/T053)
 * **Inputs**: `retry_count` (≤ 2), `backoff_base_s` (0.5), absolute `deadline` (request start +
   60 s, computed once at the API boundary), `attempt_timeout_s` (model's `timeout_s`).
 * **Steps**: for attempt n = 1…1+retry_count: if `now ≥ deadline` stop; call with timeout
@@ -269,7 +325,10 @@ component decided (`priority`, `cost_tiebreak`, `identifier_tiebreak`, `single_c
 * **Never**: change model, retry inside LiteLLM (`num_retries=0`, `max_retries=0`), or exceed the
   deadline.
 
-### 6.7 Error mapping summary (FR-009.2)
+### 6.8 Error mapping summary (FR-009.2)
+
+The domain errors already exist and are raised by the router (✅); turning them into HTTP
+responses is T063 (📋).
 
 | Status | `code` | Typical cause |
 |--------|--------|---------------|
@@ -298,3 +357,9 @@ component decided (`priority`, `cost_tiebreak`, `identifier_tiebreak`, `single_c
    for a *moderate* request of 1,000 input tokens with the default output reserve, as a client
    holding `internal-only`. Which deciding factor wins? *(These three models were built for exactly
    this tie-break case.)*
+5. Check your answers to exercises 3 and 4 against the real engine. Use the snippet in
+   [06](06-testing-and-debugging.md) §6.5 and compare `decision.reason` with your paper version,
+   character for character.
+6. Predict the outcome of an **explicit** request for `mock-gamma` from an `internal-only` caller
+   that includes tool definitions. Which error, which `unsatisfied` set, and why doesn't the
+   gateway use `mock-alpha` instead?

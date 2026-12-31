@@ -18,8 +18,10 @@ Answers cite code and spec IDs so you can back every claim.
 > deterministic rules, filters models by authorization, capability, availability and context size,
 > then ranks by priority and cost. It executes through LiteLLM with one bounded retry policy and
 > logs an explainable routing record. I built it spec-first with GitHub Spec Kit: the foundation,
-> configuration and validation system, logging, middleware and health endpoint are implemented and
-> tested; the routing engine and chat endpoint are next."
+> configuration and validation system, logging, middleware, health endpoint, and the complete
+> routing engine (classification, eligibility, ranking, explanations) are implemented and tested,
+> including determinism over 80,000 routing decisions. Provider execution and the chat endpoint
+> are next."
 
 **2 minutes** — add: the four-layer architecture with an AST-enforced dependency rule; config
 validated in full at startup with secret detection and provider-prefix binding; free-tier support
@@ -51,15 +53,17 @@ because its error locations are excellent. The cost is explicit mapping code (`l
 FR-005.4: routing depends only on request content, caller policies and startup config.
 `ModelRegistry` sorts by `model_id`, so YAML order is irrelevant; ranking uses the total-order key
 (−priority, estimated cost, model_id); availability is fixed at startup; classification uses no
-time, randomness or history. Tests (📋 T040) will assert identical results over 1,000 runs with
-reversed config order.
+time, randomness or history; the reason string has an exact format (sorted capabilities, enum-order
+exclusions, six-decimal cost). `tests/unit/domain/test_router.py` (✅ T040) routes all 80
+evaluation requests 1,000 times each, plus once against a registry loaded from a reversed YAML
+file, and asserts an identical model and reason every time.
 
 **Q5. What is a port, and give a concrete example from your code.**
 A `Protocol` in `domain/ports.py` that outer layers implement. `Clock` (`monotonic`, `sleep`) lets
 retry/deadline logic run on virtual time in tests; `ModelExecutor` lets the router/service run
 against a mock executor or LiteLLM without code changes.
 
-## 3. Routing algorithms (📋 specified, be precise)
+## 3. Routing algorithms (✅ implemented in the domain; HTTP wiring pending)
 
 **Q6. Explain the eligibility pipeline and why the order matters.**
 Steps 0–5 (FR-005.2): global availability → authorization → capability → availability →
@@ -69,9 +73,11 @@ availability (503) to separate "no authorized model can ever do this" (client er
 models exist but are down" (server condition). Each excluded model records the first failing step.
 
 **Q7. How is the winning model chosen among eligible ones?**
-Highest priority for the classification; ties → lower estimated cost
-(input_tokens × input_price + reserved_output × output_price, per 1M tokens, `Decimal`); ties →
-model_id ascending. The `DecidingFactor` records which component decided, feeding the explanation.
+Highest priority for the classification; ties → lower estimated cost,
+`(input_tokens × input_price + reserved_output × output_price) / 1,000,000` in exact `Decimal`
+(prices are per million tokens); ties → model_id ascending. The `DecidingFactor` records which
+component decided, and feeds the reason. Rounding to six decimals happens only for display, so a
+real cost difference can never become a false tie.
 
 **Q8. Why rule-based classification? Isn't an LLM classifier better?**
 An LLM classifier adds a provider call (latency + cost) to every request, is non-deterministic, and
@@ -81,6 +87,32 @@ is measured (SC-004: ≥ 90% holdout). Learned routing is a documented future en
 **Q9. How do you estimate context length without a tokenizer?**
 ⌈chars/4⌉ per text part + 4 per message + 85 per image, plus a reserved output (max_completion_tokens
 → max_tokens → 1024). Provider-neutral and deterministic; the reserve absorbs estimation error.
+Rounding is per part, which is why `RoutingRequest` carries `text_part_chars` rather than a total.
+
+**Q9a. What happens when a client names a model explicitly?**
+Step 0, then authorization: unknown and unauthorized ids get the same 404. Then only that model is
+checked for capability, availability and context window. There's no classification priority, no
+ranking, and no fallback, so a missing capability is a 422 naming what *that* model lacks, even if
+another model has it (research R8). The decision says `explicit_request` and `priority n/a`.
+
+**Q9b. Why can't a model be called `auto`?**
+`"model": "auto"` means automatic routing, so a model named `auto` could never be requested
+explicitly. Config loading rejects it, the domain entity refuses it too (defense in depth), and
+both use one shared constant so the rule and the router can't drift apart.
+
+**Q9c. Your SC-003 test was slow. How did you speed up the classifier without risking behavior?**
+I profiled first: 55% of the time was case-insensitive regex search over long prompts. I added a
+substring prefilter on case-folded text that skips the regex only when a match is impossible. I
+proved that with an exhaustive check over every Unicode code point, which found two Turkish
+`i` variants that needed explicit folding. I also added a parity test against plain regex. The
+test time went from 28 s to 11 s, with identical results.
+
+**Q9d. How do you measure classification accuracy without fooling yourself?**
+There are 80 synthetic requests with a dev/holdout split. Two independent human labelers and a
+product-owner tie-break provide the labels, and the holdout is frozen by hash *before* tuning.
+Until then, the accuracy test is skipped with an explicit reason, rather than run against
+labels I wrote myself. The dataset deliberately includes hard cases (multi-step requests with no
+keywords) to show the rule-based ceiling honestly.
 
 ## 4. Reliability
 
@@ -197,7 +229,9 @@ gated by tests, ruff and mypy strict, and I verified behavior myself.
 - [ ] I can draw the layer diagram and explain the dependency rule from memory.
 - [ ] I can explain every step of startup and which failures stop it.
 - [ ] I can walk through eligibility steps 0–5 with the HTTP outcome of each.
-- [ ] I can compute a ranking by hand for `mock-alpha`/`mock-beta`/`mock-gamma`.
-- [ ] I can explain why each of D1–D17 ([05](05-technical-decisions.md)) was chosen and its cost.
+- [ ] I can compute a ranking by hand for `mock-alpha`/`mock-beta`/`mock-gamma`, and verify it
+      with `RoutingEngine` ([06](06-testing-and-debugging.md) §6.5).
+- [ ] I can write the routing reason for a decision, character for character.
+- [ ] I can explain why each of D1–D23 ([05](05-technical-decisions.md)) was chosen and its cost.
 - [ ] I can debug a startup `ConfigurationError` and a 413 in VS Code.
 - [ ] I can state precisely what is implemented vs planned.

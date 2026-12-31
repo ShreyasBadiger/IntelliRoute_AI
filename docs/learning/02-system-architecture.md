@@ -33,7 +33,7 @@ flowchart TB
         REG[registry.py]
         PORTS[ports.py]
         ERR[errors.py]
-        ROUTER[classification / eligibility /<br/>ranking / router 📋]
+        ROUTER[tokens / classification / capabilities /<br/>eligibility / ranking / explanation / router ✅]
     end
     subgraph INFRA["infrastructure ✅/📋 (Pydantic, PyYAML, LiteLLM)"]
         SET[config/settings.py ✅]
@@ -62,8 +62,10 @@ flowchart TB
 
 Why this matters:
 
-* **Routing correctness is testable without any I/O.** The router (📋) will be pure functions over
-  frozen dataclasses — you can test 1,000 routing decisions in milliseconds (SC-003).
+* **Routing correctness is testable without any I/O.** The router is pure functions over frozen
+  dataclasses. The SC-003 test (`tests/unit/domain/test_router.py`) makes about 80,000 routing
+  decisions (80 dataset requests × 1,001 runs) in about 11 seconds, roughly 0.14 ms each, with
+  no network, no HTTP, and no mocks of the domain.
 * **LiteLLM is swappable.** Only `infrastructure/llm/` may import it (NFR-006). If LiteLLM changed
   its API, only one module would change.
 * **The API contract can evolve independently.** API schemas (Pydantic) are converted to domain
@@ -150,13 +152,13 @@ flowchart LR
     end
 ```
 
-### MVP target 📋
+### MVP target (routing ✅, the rest 📋)
 
 ```mermaid
 flowchart LR
     MW[Middleware ✅] --> AUTH[require_client 📋] --> PARSE[model_validate_json 📋] --> MAP[mappers.to_domain 📋]
     MAP --> SVC[ChatCompletionService 📋]
-    SVC --> ROUTER[RoutingEngine 📋<br/>classify → capabilities →<br/>eligibility → rank → explain]
+    SVC --> ROUTER[RoutingEngine ✅<br/>classify → capabilities →<br/>eligibility → rank → explain]
     SVC --> RETRY[RetryPolicy 📋]
     RETRY --> EXEC[CompositeExecutor 📋]
     EXEC --> MOCK[MockModelExecutor 📋]
@@ -189,7 +191,8 @@ even if built outside the loader (for example in a test).
 | Key storage | Clients store only SHA-256 hex of keys; keys need ≥ 128 bits | ✅ schema/loader; 📋 verification (T056, `hmac.compare_digest`) |
 | Body-size DoS | 413 before reading/parsing the body (FR-001.8) | ✅ `RequestContextMiddleware` |
 | Auth before parsing | Chat route reads the body only after `require_client` (research R21) | 📋 T064 |
-| Authorization before selection | Eligibility step 1 (constitution Principle II) | 📋 T041 |
+| Authorization before selection | Eligibility step 1 (constitution Principle II); explicit requests for unknown and unauthorized models raise the same `ModelNotFoundError` | ✅ `domain/eligibility.py` (T041); 📋 enforced over HTTP once auth exists (T056, T064) |
+| Reserved routing keyword | No model may use the id `auto`, so `"model": "auto"` can never be mistaken for a real model | ✅ `ModelConfig._not_reserved`, `ModelDefinition.__post_init__` |
 | No paid model for free-only clients | Startup check: paid model can't allow a free-only policy | ✅ `ModelsFile._cross_entry_rules` |
 | No secrets in logs | Errors built without input values (`validate_document(... include_input=False)`); `ProviderRequest` hides `messages`/`user` from `repr` | ✅ |
 | Tests never reach the network | `_network_guard` fixture blocks non-loopback connects | ✅ `tests/conftest.py` |
@@ -200,9 +203,10 @@ even if built outside the loader (for example in a test).
 * **Stateless request path.** All routing inputs are the request + immutable startup config, so
   you scale horizontally by running more processes/containers behind a load balancer. No sticky
   sessions are needed.
-* **CPU cost is tiny by design.** The planned router is O(n) in the number of configured models
-  (n ≈ tens), with heuristic token estimation (no tokenizer). SC-009 budgets ≤ 50 ms p95 overhead at
-  50 concurrent clients on one worker.
+* **CPU cost is small by design.** The router is O(n) in the number of configured models (n is
+  tens), with heuristic token estimation (no tokenizer). Measured in the SC-003 test: about
+  0.14 ms per routing decision on a development machine, most of it keyword regex matching over
+  long prompts. SC-009 budgets ≤ 50 ms p95 overhead at 50 concurrent clients on one worker.
 * **Limits**: no shared state means no global rate limiting or quotas (🔭, needs Redis). Provider
   rate limits are only handled reactively (429 + `Retry-After`).
 
@@ -223,8 +227,10 @@ even if built outside the loader (for example in a test).
   production traffic (constitution v1.1.0 phased adoption).
 
 ### Cost optimization
-* Planned ranking prefers the highest-priority model, then the **cheaper** one on ties (FR-005.3),
-  using an estimated cost = input tokens × input price + reserved output × output price (FR-005.7).
+* Ranking (✅ `domain/ranking.py`) prefers the highest-priority model, then the **cheaper** one on
+  ties (FR-005.3). The estimated cost is `(input tokens × input price + reserved output × output
+  price) / 1,000,000` in exact `Decimal` arithmetic (prices are USD per million tokens, FR-005.7),
+  and the routing reason shows it to six decimal places.
 * Operators steer cost through configuration (priorities, policies, `billing`), not code
   (FR-010.6).
 * `config/models.free.yaml` + `free_only_policies` let you develop entirely on free tiers without
@@ -244,3 +250,7 @@ even if built outside the loader (for example in a test).
    `tests/conftest.py::LogCapture`.)
 4. Design question: where would you add a per-client monthly token budget? Which layer owns the
    rule, which layer owns the storage, and why does it require Redis/PostgreSQL (🔭)?
+5. Open `domain/router.py` and list its imports. `RoutingEngine` holds the `ModelRegistry` but
+   takes `RoutingRules` and `ClientContext` on every `route()` call (the T044 signature). What
+   does that make easy to test? (Hint: look at how `tests/unit/domain/test_classification.py`
+   swaps thresholds with `dataclasses.replace`.)

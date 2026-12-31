@@ -4,9 +4,11 @@
 > basic agentic-AI ideas. This guide series teaches the *actual* project — its code, tests,
 > configuration and design — so you can extend and defend it without an AI assistant.
 >
-> **Snapshot**: written against commit `8c5b7f9` plus the uncommitted T084/T085 work
-> (tasks T001–T029, T084, T085 complete; 209 automated tests passing). Every statement below is
-> tagged with its implementation status.
+> **Snapshot**: written against commit `f64747c` plus the Phase 4 work and the reserved-`auto`
+> fix (not yet committed). Tasks T001–T035, T037–T045, T084 and T085 are complete, and T036
+> part (a) is done (its part (b), human labeling, is pending). The suite has 403 passing tests
+> and 1 skipped test (the SC-004 labeling gate). Every statement below is tagged with its
+> implementation status.
 
 ## Status legend (used in every guide)
 
@@ -59,10 +61,10 @@ response says why.
 
 | Idea | One-sentence explanation | Where it lives |
 |------|--------------------------|----------------|
-| **Classification** | Put each request into one of four buckets (simple, moderate, complex reasoning, structured extraction) using cheap, deterministic rules. | 📋 `domain/classification.py` (T031, T034); rules config ✅ `config/routing.yaml` |
-| **Eligibility filtering** | Remove models the caller may not use, that lack a needed capability, that are unavailable, not configured for the bucket, or too small. | 📋 `domain/eligibility.py` (T037, T041) |
-| **Ranking** | Among survivors, pick the highest priority; break ties by lower estimated cost, then by model id. | 📋 `domain/ranking.py` (T038, T042) |
-| **Routing record** | One structured log event per authenticated request explaining the decision, latency and cost. | 🟡 emission hook in `api/middleware.py` ✅; record class 📋 `application/records.py` (T060) |
+| **Classification** | Put each request into one of four buckets (simple, moderate, complex reasoning, structured extraction) using cheap, deterministic rules. | ✅ `domain/classification.py` (T031, T034); rules config ✅ `config/routing.yaml` |
+| **Eligibility filtering** | Remove models the caller may not use, that lack a needed capability, that are unavailable, not configured for the bucket, or too small. | ✅ `domain/eligibility.py` (T037, T041) |
+| **Ranking** | Among survivors, pick the highest priority; break ties by lower estimated cost, then by model id. | ✅ `domain/ranking.py` (T038, T042) |
+| **Routing record** | One structured log event per authenticated request explaining the decision, latency and cost. | 🟡 emission hook in `api/middleware.py` ✅ and the reason text ✅ `domain/explanation.py`; record class 📋 `application/records.py` (T060) |
 
 ## 3. Current implementation status (what you can run today)
 
@@ -74,13 +76,14 @@ response says why.
 | Domain enums, entities, errors, registry, ports | ✅ | `domain/types.py`, `models.py`, `routing_types.py`, `errors.py`, `registry.py`, `ports.py` (T008–T014) |
 | Environment settings | ✅ | `infrastructure/config/settings.py::Settings` (T015, T017) |
 | Non-blocking JSON logging | ✅ | `infrastructure/logging.py` (T016, T018) |
-| YAML configuration schemas, validation, loading, credential resolution | ✅ | `infrastructure/config/schemas.py`, `loader.py` (T019–T024) |
+| YAML configuration schemas, validation, loading, credential resolution | ✅ | `infrastructure/config/schemas.py`, `loader.py` (T019–T024); the reserved model id `auto` is rejected (spec FR-001.2) |
 | Groq/OpenRouter providers, billing tiers, provider-prefix rule, free-only policies | ✅ | Amendment A1 (T084, T085); `config/models.free.yaml` |
 | Request middleware: request id, 413 body limit, latency finalization hook | ✅ | `api/middleware.py` (T026) |
 | App factory, lifespan, `/health` endpoint | ✅ | `api/app.py`, `api/routes/health.py`, `main.py` (T027–T029) |
 | API error envelope schema | 🟡 schema only | `api/schemas/errors.py` (T025); exception handlers 📋 T063 |
-| Classification, capabilities, token estimation | 📋 | T030–T036 |
-| Eligibility, ranking, explanations, `RoutingEngine` | 📋 | T037–T045 |
+| Token estimation, classification, required capabilities | ✅ | `domain/tokens.py`, `classification.py`, `capabilities.py` (T030–T035) |
+| Classification evaluation dataset (80 requests) and SC-004 harness | 🟡 | `tests/fixtures/classification_eval.yaml`, `tests/eval/test_classification_accuracy.py` (T036 part (a) ✅; human labeling, part (b), pending, so the accuracy gate is skipped) |
+| Eligibility, ranking, routing reasons, `RoutingEngine` | ✅ | `domain/eligibility.py`, `ranking.py`, `explanation.py`, `router.py` (T037–T045; SC-003 and SC-005 tests pass) |
 | Mock executor, LiteLLM executor, composite executor, retry policy | 📋 | T046–T053 |
 | API key authentication | 📋 | T054–T057 (clients are *loaded* today, but no request is authenticated yet) |
 | `POST /v1/chat/completions`, `GET /v1/models` | 📋 | T058–T070 |
@@ -91,7 +94,10 @@ response says why.
 
 > **Practical meaning**: today you can start the gateway, it validates all configuration, resolves
 > credentials, logs structured JSON without blocking, enforces the 1 MB body limit, and answers
-> `GET /health`. It cannot yet answer a chat request.
+> `GET /health`. The complete routing decision (classify → capabilities → eligibility → rank →
+> explain) works and is tested in the domain layer, so you can call `RoutingEngine.route(...)`
+> from Python. It isn't reachable over HTTP yet: there's no chat endpoint, authentication, or
+> provider execution until Phases 5–6.
 
 ## 4. Repository map
 
@@ -108,7 +114,8 @@ IntelliRoute_AI/
 │   ├── routing.yaml                  # classification thresholds and keywords
 │   └── clients.example.yaml          # placeholder hash only — no usable key is shipped
 ├── src/intelliroute/
-│   ├── domain/                       # pure Python: types, entities, registry, ports, errors
+│   ├── domain/                       # pure Python: types, entities, registry, ports, errors,
+│   │                                 #   tokens, classification, eligibility, ranking, router
 │   ├── application/                  # (empty today) chat service, retry, routing records
 │   ├── infrastructure/               # settings, logging, YAML config; later: LiteLLM, key store
 │   └── api/                          # FastAPI app factory, middleware, routes, schemas
@@ -152,7 +159,7 @@ Read them in this order when you need the *why* behind a line of code:
 cd C:\Development\IntelliRoute_AI
 $env:UV_PROJECT_ENVIRONMENT = "proj_venv"     # never let uv create .venv
 uv sync --frozen                               # reproduce the locked environment
-uv run pytest -q                               # 209 tests, no network, no keys
+uv run pytest -q                               # 403 passed + 1 skipped, no network, no keys
 uv run ruff check . ; uv run mypy src          # quality gates
 ```
 
@@ -177,7 +184,9 @@ Expected: `200 {"status":"ok","models_total":15,"models_available":15,"version":
 | **Free-only policy** | A policy listed in `free_only_policies`; only `billing: free` models may allow it (FR-010.5). |
 | **Availability** | Fixed at startup: `enabled`, `disabled_in_config`, or `credentials_missing` (`AvailabilityReason`). |
 | **Provider model** | The LiteLLM model string, e.g. `groq/llama-3.1-8b-instant`. Must start with the provider's prefix (FR-006.4). Never exposed to clients. |
-| **Public model id** | `ModelDefinition.model_id`, e.g. `groq-llama-fast`. What clients send in `"model"`. |
+| **Public model id** | `ModelDefinition.model_id`, e.g. `groq-llama-fast`. What clients send in `"model"`. The value `auto` is reserved for automatic routing, so no model may use it. |
+| **Routing reason** | The one-line, deterministic explanation built by `domain/explanation.py::build_reason` (data-model §2.8). |
+| **Evaluation dataset** | `tests/fixtures/classification_eval.yaml`: 80 synthetic requests used to measure classification (SC-004) and routing safety (SC-005). |
 | **Routing record** | The per-request audit event `routing_decision` (FR-007). |
 | **Composition root** | `api/app.py::create_app` — the only place that reads `Settings` and wires objects. |
 | **Port** | A `Protocol` in `domain/ports.py` (`ModelExecutor`, `Clock`) that infrastructure implements. |

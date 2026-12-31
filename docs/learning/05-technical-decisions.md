@@ -28,7 +28,8 @@ should say when someone challenges the choice.
 * **Rejected**: a small LLM classifier (adds a model call, non-deterministic); embeddings/ML routing
   (🔭 future enhancement).
 * **Trade-off**: lower accuracy on ambiguous requests. Measured by SC-004 (≥ 90% holdout accuracy
-  on an 80-request labeled dataset, T036).
+  on an 80-request labeled dataset). Status: ✅ classifier (T034); 🟡 dataset and harness
+  (T036 part (a)). The accuracy gate waits for human labels (part (b)); see D23.
 
 ## D3. One retry mechanism, owned by the application layer (R2, approved deviations D-2/D-3)
 
@@ -158,6 +159,76 @@ should say when someone challenges the choice.
 * **Why**: deliver the routing core first while keeping a governance guard (Pre-Implementation
   Gate G1 required the 002 spec to be committed).
 
+## D18. Per-part character counts in `RoutingRequest` (Phase 3, owner-approved option A)
+
+* **Context**: FR-005.7 rounds ⌈chars/4⌉ **per text part**, but `RoutingRequest` originally
+  stored one total (`all_text_chars`). A total can't reproduce per-part rounding: two 5-character
+  parts are 4 tokens, but ⌈10/4⌉ = 3. That off-by-one shifts results exactly at thresholds.
+* **Decision**: store `text_part_chars: tuple[int, ...]` and keep `all_text_chars` as a derived
+  property.
+* **Rejected**: changing the spec to round the total (simpler, but rewrites an approved
+  requirement); having the mapper precompute token counts (splits the heuristic across the API
+  and domain layers and weakens the `TokenEstimator` port).
+* **Lesson**: a spec/data-model contradiction found during implementation should be stopped and
+  decided explicitly, not silently resolved in code.
+
+## D19. Exact `Decimal` costs; rounding only for display (analysis finding U2)
+
+* **Decision**: `estimate_cost` returns `(tokens × price) / 1,000,000` as an exact `Decimal`
+  (`.scaleb(-6)`); ranking compares exact values; only the routing reason rounds, to six decimals
+  with `ROUND_HALF_EVEN`.
+* **Why**: floats make tie-breaks unstable (`0.1 + 0.2 != 0.3`), and rounding before comparing
+  could turn a real cost difference into a false tie (then an identifier tie-break). The spec
+  originally omitted the ÷ 1,000,000; ranking would have been unaffected, but displayed costs
+  would have been off by 10⁶.
+
+## D20. Substring prefilter before keyword regexes (Phase 4 performance)
+
+* **Context**: the SC-003 test (80 requests × 1,001 routes) first took 28 s; profiling showed 55%
+  of the time in `re.Pattern.search` with `IGNORECASE` over long prompts.
+* **Decision**: before running a keyword's regex, check whether its first word occurs in the
+  case-folded text (`_fold`, `_prefilter_needle`). If it can't, skip the regex. The test dropped
+  to about 11 s.
+* **Why it's safe** (the important part): a prefilter may only skip when a match is impossible. A
+  script checked every Unicode code point: each character that `IGNORECASE` treats as equal to
+  an ASCII letter must fold to exactly that letter. Two exceptions surfaced, `İ` (U+0130) and `ı`
+  (U+0131), and `_fold` maps both to `i`. Needles with other characters skip the prefilter. A
+  parity test compares results with plain regex on tricky inputs (`DERİVE`, `ſtep by ſtep`).
+* **Rejected**: joining all user texts into one string (a phrase could then match across two
+  messages, which changes behavior); one combined alternation regex (overlapping keywords could
+  hide each other).
+* **Interview line**: "An optimization that changes results is a bug. I proved equivalence before
+  shipping it."
+
+## D21. Explicit requests evaluate only the named model (research R8, analysis finding U3)
+
+* **Decision**: after step 0 and authorization, only the named model goes through steps 2, 3 and
+  5. There's no step 4, ranking, or fallback; `considered_count = 1`; `unsatisfied` lists what
+  *that* model lacks.
+* **Why**: "never silently substitute" (spec edge cases). The client chose the model, so other
+  models are irrelevant, and counting them would leak information.
+
+## D22. `auto` is a reserved model id (spec FR-001.2)
+
+* **Context**: `"model": "auto"` means automatic routing. The id pattern allowed a model named
+  `auto`, which could then never be requested explicitly: an ambiguous, silently broken
+  configuration.
+* **Decision**: reject `id: auto` at configuration load (`ModelConfig._not_reserved`) and in
+  `ModelDefinition.__post_init__` (defense in depth). Routing and validation share one constant,
+  `AUTO_MODEL_ID`, so they can't drift apart. Only the exact value is reserved.
+
+## D23. Evaluation dataset with a frozen, human-labeled holdout (research R19, SC-004)
+
+* **Decision**: 80 synthetic requests, 20 per intended class, split 10 dev / 10 holdout. Two
+  people label independently, the product owner settles disagreements, and the holdout is frozen
+  by a SHA-256 manifest **before** any tuning. Until then, the accuracy test is skipped with a
+  clear reason.
+* **Why**: tuning thresholds against the same data you report on overfits, and the score becomes
+  meaningless. An LLM labeler was rejected: not reproducible, and it would need a paid provider.
+* **Honest caveat**: the dataset includes deliberate hard cases (multi-step requests with no
+  keywords) that the rules classify as *simple*. A rule-based classifier has a ceiling, and the
+  dataset is designed to show it.
+
 ## Exercises
 
 1. Pick D3 and D12 and argue the *opposite* position for five minutes. Then write the strongest
@@ -168,3 +239,6 @@ should say when someone challenges the choice.
 3. Measure D10: write a scratch script that calls `configure_logging(..., queue_capacity=10)`,
    logs 1,000 events without starting the listener, then starts and stops it. Confirm the
    `log_records_dropped` count.
+4. Reproduce D20: temporarily make `_prefilter_needle` return `None` for every keyword, then time
+   `uv run pytest tests/unit/domain/test_router.py -k sc003 --durations=1`. Restore it. Then
+   explain why `"\u0131".casefold()` alone wasn't enough.
