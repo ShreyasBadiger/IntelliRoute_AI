@@ -27,7 +27,7 @@ schemas.
 | `ExclusionReason` | `policy_restricted`, `missing_capability`, `unavailable`, `not_configured_for_classification`, `context_window_exceeded` (listed in evaluation order, spec FR-005.2) |
 | `DecidingFactor` | `explicit_request`, `single_candidate`, `priority`, `cost_tiebreak`, `identifier_tiebreak` |
 | `ExecutionStatus` | `success`, `invalid_request`, `model_not_found`, `unsupported_capability`, `no_eligible_model`, `no_available_models`, `provider_timeout`, `provider_error`, `internal_error` (same values as spec FR-007.1) |
-| `ProviderErrorCategory` | `transient_timeout` (timeouts), `transient` (connection errors, rate limits, retryable 5xx), `permanent` (everything else). Only the first two are retried (research R12). |
+| `ProviderErrorCategory` | `transient_timeout` (timeouts), `transient` (connection errors, rate limits, retryable 5xx), `permanent` (everything else). The first two together are the **retryable errors** (research R12); "transient" in enum and code names means "retryable". |
 | `ProviderExecutionStatus` | `succeeded`, `timeout`, `transient_error`, `permanent_error`, `malformed_response`, `not_executed` |
 | `CredentialPolicy` | `required`, `optional` |
 | `MockBehaviorKind` | `echo`, `fixed`, `timeout`, `connection_error`, `transient`, `rate_limited`, `error`, `transient_then_success`, `no_usage`, `malformed` (spec FR-006.2) |
@@ -175,8 +175,8 @@ not as a count). The only model id that appears is the selected model.
 
 `message: AssistantMessage` (role, content, and tool_calls, passed through unchanged),
 `finish_reason: str`, `usage: TokenUsage or None` (`prompt_tokens`, `completion_tokens`,
-`total_tokens`), `provider_latency_ms: float` (this one attempt only),
-`provider_response_id: str or None`.
+`total_tokens`), `attempt_latency_ms: float` (the duration of this one provider attempt; see the
+latency definitions in §2.11), `provider_response_id: str or None`.
 
 ### 2.10 `ProviderError` (raised by the executor)
 
@@ -224,6 +224,16 @@ The per-request metadata from FR-007.
 Must never contain prompt content, response content, API keys, key hashes, `api_key_env`
 values, `api_base`, or the client-supplied `user` value (spec FR-001.9, FR-007.4).
 
+**Latency definitions** (used consistently by the spec, contracts, research R20, and feature 002):
+
+| Measure | Field | Definition |
+|---------|-------|------------|
+| Attempt latency | `ExecutionResult.attempt_latency_ms` | Duration of one provider attempt. |
+| Total provider execution latency | `RoutingRecord.provider_latency_ms` (also `RoutingMetadata.provider_latency_ms`) | The whole provider-execution phase: all attempts plus retry waits. |
+| Gateway overhead | `RoutingRecord.overhead_ms` | `latency_ms − provider_latency_ms`. |
+| Gateway latency | `RoutingRecord.latency_ms` | Middleware-measured, from request arrival until the response is prepared; excludes the record write. |
+| End-to-end request latency | not recorded by the gateway | Measured by the client (for example the benchmark load generator); informational only (spec SC-009). |
+
 **State transitions** (per request):
 
 ```text
@@ -231,7 +241,7 @@ received ─body > max_request_bytes→ 413 payload_too_large [request_rejected 
    │
 authenticated? ─no→ 401 [auth_rejected event, no record]
    │yes (ClientContext stored on the request)
-validated ─schema/unsupported param/message or image limit→ status=invalid_request (400, minimal record)
+validated (body read and parsed only after authentication) ─malformed JSON/schema/unsupported param/message or image limit→ status=invalid_request (400, minimal record)
    │
 mapped to domain objects in the API layer (RoutingRequest + ProviderRequest)
    │
@@ -247,7 +257,7 @@ steps 3–5 ─none remain→ status=no_eligible_model (503)
    │
 selected
    │
-executing ⟲ same model; retry only transient errors; attempts ≤ 1 + retry_count;
+executing ⟲ same model; retry only retryable errors; attempts ≤ 1 + retry_count;
    │        wait = max(backoff, Retry-After); never past the total request deadline
    ├─ success → status=success
    ├─ timeout on final attempt → status=provider_timeout
@@ -294,6 +304,7 @@ The authoritative field-level description is in
 | `INTELLIROUTE_MAX_REQUEST_BYTES` | `max_request_bytes: int` | `1048576` (> 0); body-size limit (spec FR-001.8) |
 | `INTELLIROUTE_MAX_MESSAGES` | `max_messages: int` | `256` (≥ 1) |
 | `INTELLIROUTE_MAX_IMAGES` | `max_images: int` | `0` (≥ 0); 0 disables image inputs |
+| `INTELLIROUTE_LOG_QUEUE_CAPACITY` | `log_queue_capacity: int` | `10000` (≥ 1); bounded logging queue; records beyond it are dropped and counted (research R14) |
 | `INTELLIROUTE_LOG_LEVEL` | `log_level: str` | `INFO` |
 | `INTELLIROUTE_HOST` / `INTELLIROUTE_PORT` | | `0.0.0.0` / `8000` |
 
@@ -409,5 +420,5 @@ checked in the API mapper (spec FR-001.8).
 | `ErrorResponse.message` | Human-readable. Never contains provider messages, stack traces, credentials, or submitted values. |
 | `ErrorResponse.type` | Equals `code`, except `authentication_error` (401) and `invalid_request_error` (400, 413). |
 | `ErrorResponse.code` | One of: `invalid_api_key` (401), `payload_too_large` (413), `invalid_request` (400), `model_not_found` (404), `unsupported_capability` (422), `no_eligible_model` (403 or 503), `no_available_models` (503), `provider_timeout` (504), `provider_error` (502), `internal_error` (500). See spec FR-009.2. |
-| `ErrorResponse.param` | The field path for 400 errors (for example `messages` or `messages[2].content[0]`), `model` for 404 `model_not_found`, otherwise null. |
+| `ErrorResponse.param` | The field path for 400 schema errors (for example `messages` or `messages[2].content[0]`), `model` for 404 `model_not_found`, otherwise null (including 400 for malformed JSON). |
 | `ErrorResponse.request_id` | Always present; equals the `X-IntelliRoute-Request-Id` header. |

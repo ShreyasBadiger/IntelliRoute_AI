@@ -1,27 +1,3 @@
-<!--
-Sync Impact Report
-==================
-Version change: 1.0.0 → 1.1.0
-Bump rationale: MINOR. A conditional, time-boxed phased-adoption clause was added to Principle V
-(materially expanded guidance). No principle was removed, and the production MUST requirements
-for Prometheus and Langfuse are unchanged.
-Approved by: project owner, 2026-12-31 (proposal:
-specs/001-multi-llm-gateway-mvp/constitution-amendment-proposal.md, checklist item CHK026).
-
-Modified principles:
-- V. Observability & Cost Transparency → same title; added "Phased adoption" clause and
-  extended rationale.
-
-Added sections: none
-Removed sections: none
-
-Templates requiring updates: none (dependent templates read the constitution at runtime)
-
-Follow-up TODOs:
-- A "Gateway metrics & tracing" feature spec (Prometheus + Langfuse) MUST exist and be completed
-  before any production deployment that serves external traffic.
--->
-
 # IntelliRoute AI Constitution
 
 IntelliRoute AI is an enterprise-grade intelligent multi-LLM gateway and model routing platform.

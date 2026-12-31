@@ -15,7 +15,7 @@ requirements are *written*, not how the system behaves.
 
 ## Requirement Completeness
 
-- [ ] CHK001 - Does every functional requirement group (FR-001 to FR-010) have at least one acceptance scenario or success criterion that traces to it? [Completeness, Traceability, Spec §Requirements]
+- [x] CHK001 - Does every functional requirement group (FR-001 to FR-010) have at least one acceptance scenario or success criterion that traces to it? [Completeness, Traceability, Spec §Requirements]
 - [x] CHK002 - Is the registry inspection endpoint (`GET /v1/models`) in the plan backed by a functional requirement in the spec, with its access-control rule? [Gap, Plan R15, Spec §FR-001]
 - [x] CHK003 - Are the requirements for an empty model registry (zero models configured) specified consistently, including whether an empty `models` list passes configuration validation? [Gap, Spec §Edge Cases, contracts/configuration.md §1]
 - [x] CHK004 - Does the spec define the reserved output size used in the context-window check when the client sends neither `max_tokens` nor `max_completion_tokens`? [Gap, Spec §FR-005.2, Plan R7]
@@ -23,7 +23,7 @@ requirements are *written*, not how the system behaves.
 - [x] CHK006 - Does the spec state that only user-role content is scanned for classification keywords, or does that rule exist only in the plan? [Gap, Plan R5, Spec §FR-004.2]
 - [x] CHK007 - Are requirements defined for unsupported generation parameters such as `n` > 1, or does that restriction appear only in the data model? [Gap, data-model.md §4, Spec §FR-001.1]
 - [x] CHK008 - Are limits on request size (maximum body size, number of messages, number of images) specified, or explicitly deferred? [Gap, Non-Functional]
-- [ ] CHK009 - Is the behavior specified for provider responses with a non-standard finish reason (for example `length` or `content_filter`)? [Gap, Spec §FR-008.1]
+- [x] CHK009 - Is the behavior specified for provider responses with a non-standard finish reason (for example `length` or `content_filter`)? [Gap, Spec §FR-008.1]
 - [x] CHK010 - Are requirements defined for rotating API keys (more than one active key per client during rotation), or is rotation explicitly out of scope? [Gap, Spec §FR-002.3]
 
 ## Requirement Clarity
@@ -31,7 +31,7 @@ requirements are *written*, not how the system behaves.
 - [x] CHK011 - Are "short", "long", and "multi-step" in the classification acceptance scenarios quantified, or explicitly tied to the configurable thresholds? [Ambiguity, Spec §US3-1, §US3-3, §FR-004.3]
 - [x] CHK012 - Is "estimated request size" defined precisely enough (estimation method and acceptable error) for context-window exclusions to be verifiable? [Clarity, Spec §FR-005.2, §Assumptions, Plan R4]
 - [x] CHK013 - Are the units for input and output token prices (for example USD per 1M tokens) stated in the spec, not only in the configuration contract? [Clarity, Spec §FR-003.1]
-- [ ] CHK014 - Is the valid range and direction of routing priority values (higher means preferred; bounds) stated in the spec? [Clarity, Spec §FR-003.1, data-model.md §2.1]
+- [x] CHK014 - Is the valid range and direction of routing priority values (higher means preferred; bounds) stated in the spec? [Clarity, Spec §FR-003.1, data-model.md §2.1]
 - [x] CHK015 - Is "the model that actually served the request" in FR-008.2 defined as the public registry id rather than the provider's model string? [Ambiguity, Spec §FR-008.2]
 - [x] CHK016 - Is "passed through or ignored" for unknown request fields resolved into a single rule? [Ambiguity, Spec §Edge Cases, contracts/openapi.yaml ChatCompletionRequest]
 - [x] CHK017 - Is "temporary error" defined as a closed list (timeout, rate limit, provider 5xx), and is it clear whether connection errors are included? [Clarity, Spec §FR-009.4, Plan R12]
@@ -55,7 +55,7 @@ requirements are *written*, not how the system behaves.
 - [x] CHK029 - Is SC-004 (≥ 90% classification accuracy) measurable without ambiguity: who labels the reference set, and how are labels agreed? [Measurability, Spec §SC-004]
 - [x] CHK030 - Is SC-009 (≤ 50 ms p95 overhead) qualified with the test environment, warm-up, and measurement method needed to reproduce it? [Measurability, Spec §SC-009]
 - [x] CHK031 - Is SC-001 ("first successful request within 15 minutes") objectively verifiable, or should it be restated as a measurable checklist outcome? [Measurability, Spec §SC-001]
-- [ ] CHK032 - Is SC-008 measurable as written, and does it say whether a restart is acceptable downtime? [Clarity, Spec §SC-008]
+- [x] CHK032 - Is SC-008 measurable as written, and does it say whether a restart is acceptable downtime? [Clarity, Spec §SC-008]
 - [x] CHK033 - Do the acceptance scenarios for FR-007 (routing metadata) define the exact set of fields expected for each execution status? [Completeness, Spec §US6, §FR-007.1]
 - [x] CHK034 - Is NFR-014 ("designed to support future integration") stated in a way that can be objectively checked? [Measurability, Spec §NFR-014]
 
@@ -122,7 +122,7 @@ requirements are *written*, not how the system behaves.
 - [x] CHK069 - Is rate limiting of incoming requests explicitly listed as out of scope in the spec, matching plan decision R16? [Gap, Spec §Out of Scope, Plan R16]
 - [x] CHK070 - Are streaming, provider fallback, hot reload, admin APIs, and tools executed by the gateway listed as out of scope, with no requirement elsewhere that contradicts them? [Consistency, Spec §Out of Scope]
 - [x] CHK071 - Is the assumption that models with missing credentials become unavailable (rather than failing startup) reconciled with the constitution's fail-fast rule for invalid configuration? [Assumption, Conflict, Spec §Assumptions, Constitution §Technology Stack]
-- [ ] CHK072 - Are the external dependencies (provider accounts, the vLLM endpoint, the LiteLLM version range) documented with what happens when each is unavailable? [Dependency, Spec §Dependencies]
+- [x] CHK072 - Are the external dependencies (provider accounts, the vLLM endpoint, the LiteLLM version range) documented with what happens when each is unavailable? [Dependency, Spec §Dependencies]
 - [x] CHK073 - Is the "single organization" assumption reconciled with the usage-policy mechanism, so that no multi-tenant guarantees are implied? [Assumption, Spec §Assumptions, §FR-002.3]
 
 ## Notes
@@ -262,3 +262,32 @@ spec amendment that wasn't part of this approval):
 - **CHK068**: no concurrency expectation outside the SC-009 benchmark.
 - **CHK072**: the LiteLLM version range, and behavior when each dependency is unavailable, aren't
   documented in the spec.
+
+## Review Pass 4 (final analysis remediation: I7, U1, A1, U2, U3, P3, T1, T2, R3, I6, B1)
+
+Five of the eight open items were clear documentation gaps. They're now closed with spec text;
+no scope was added:
+
+- **CHK001** spec US1 scenarios 5 (health, FR-001.4) and 6 (model list, FR-001.5); every FR group
+  now traces to a scenario or SC
+- **CHK009** spec FR-008.1: finish reasons, including `length` and `content_filter`, pass through
+  unchanged with HTTP 200
+- **CHK014** spec FR-003.1: priority values 0–1000, higher preferred (matches data-model §2.1)
+- **CHK032** spec SC-008: brief unavailability during the restart is acceptable; hot reload is out
+  of scope
+- **CHK072** spec Dependencies: LiteLLM pinned by the lockfile with a minor-version upper bound;
+  behavior when a provider or vLLM is unreachable (FR-009.4), and when credentials are missing
+  (FR-010.4)
+
+Re-checked and still satisfied after this round's amendments (auth before JSON parsing, retry
+`attempt_timeout_s`, test-credential scope, bounded logging queue): CHK008, CHK017, CHK041,
+CHK059, CHK061.
+
+**Remaining unresolved** (3; none blocks `/speckit-implement`). Each needs a product-owner
+decision that would add requirements, so they weren't resolved here:
+
+- **CHK038**: reserving the `intelliroute` and `X-IntelliRoute-*` namespaces against future OpenAI
+  fields
+- **CHK046**: whether unused policies, or clients whose policies match no model, are valid
+  configuration
+- **CHK068**: a concurrency expectation beyond the SC-009 benchmark

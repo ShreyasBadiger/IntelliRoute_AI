@@ -186,7 +186,7 @@ No new violations were introduced.
 | `domain/errors.py` | `NoAvailableModelsError`, `ModelNotFoundError`, `NoAuthorizedModelsError`, `UnsupportedCapabilityError`, `NoEligibleModelError`, `ProviderError` (with `retry_after_s`). |
 | `domain/ports.py` | `ModelExecutor` protocol (`async execute(model, request: ProviderRequest, timeout_s) -> ExecutionResult`), `Clock` protocol (monotonic time and `async sleep`), and the `ProviderRequest` dataclass (data-model §2.12): full messages, forwarded parameters, and `user`, passed through to the executor and never read by routing logic. |
 | `application/chat_service.py` | `ChatCompletionService.complete(routing_request, provider_request, client, request_id, deadline)`: routes, executes with retry, computes cost, and **returns** the assembled `RoutingRecord` (it never logs it). Receives domain objects only. |
-| `application/retry.py` | `RetryPolicy(retry_count, backoff_base_s, total_deadline_s, clock)`, all plain values: retryable-only retries, exponential backoff with `Retry-After`, per-attempt timeout capped by the deadline, attempt counting, phase timing (R2). |
+| `application/retry.py` | `RetryPolicy(retry_count, backoff_base_s, total_deadline_s, clock)`, all plain values. `run(call, deadline, attempt_timeout_s)`: retryable-only retries, exponential backoff with `Retry-After`, each attempt's timeout `min(attempt_timeout_s, deadline − now)`, no attempt or wait past the deadline, attempt counting, phase timing (R2). |
 | `application/records.py` | `RoutingRecord` assembly, `finalize(latency_ms)` (sets `latency_ms` and `overhead_ms`), and redaction-safe, JSON-round-trippable serialization. |
 | `infrastructure/config/settings.py` | `Settings` (pydantic-settings, `INTELLIROUTE_` prefix), including the retry, deadline, and request-limit values. Read only by the composition root. |
 | `infrastructure/config/schemas.py` | Pydantic schemas for the models, routing, and clients files (contracts/configuration.md). |
@@ -202,7 +202,7 @@ No new violations were introduced.
 | `api/mappers.py` | Converts a validated `ChatCompletionRequest` into `RoutingRequest` and `ProviderRequest`, enforcing the message and image limits (R3, R21). |
 | `api/schemas/` | `chat.py`, `models.py`, `errors.py`, `health.py` (data-model §4). |
 | `api/errors.py` | Exception handlers that map domain and application errors to `ErrorResponse` and status codes. They never echo submitted values (R22), and they build a minimal record for authenticated requests that fail before the service runs. |
-| `api/routes/` | `chat.py`, `models.py`, `health.py`. |
+| `api/routes/` | `chat.py` (takes the raw `Request`: authenticate first, then read and validate the body with `ChatCompletionRequest.model_validate_json`, then map), `models.py`, `health.py`. |
 | `main.py` | `app = create_app()` for Uvicorn. |
 
 ## Routing workflow
@@ -211,9 +211,17 @@ No new violations were introduced.
 POST /v1/chat/completions
  1. middleware: request_id = new id; t0 = clock; Content-Length/streamed bytes > max_request_bytes
        → 413 payload_too_large (request_rejected log; no record; body never parsed)
- 2. require_client: Bearer → key < 22 chars? reject : sha256 → constant-time lookup
+ 2. route (takes the raw FastAPI Request; declares NO Pydantic body parameter, so FastAPI
+    doesn't read or parse the body before authentication):
+       require_client: Bearer → key < 22 chars? reject : sha256 → constant-time lookup
        → ClientContext stored on the request | 401 (auth_rejected log; no record)
- 3. Pydantic validation → 400 invalid_request (param = field path; values never echoed)
+       Authentication runs before any body parsing, so a missing or invalid key always gets
+       401, even with malformed JSON.
+ 3. route, after authentication: body = await request.body() (already size-limited by the
+    middleware); ChatCompletionRequest.model_validate_json(body)
+       malformed JSON or schema failure → 400 invalid_request (param = field path, or null for
+       malformed JSON; values never echoed) with a minimal routing record for the
+       authenticated client
  4. api/mappers.py: enforce max_messages / max_images → 400 invalid_request;
        build RoutingRequest (routing signals; only user-message text, for keywords)
        and ProviderRequest (full messages + forwarded params + user, opaque to routing)
@@ -233,9 +241,11 @@ POST /v1/chat/completions
          none                                                         → NoEligibleModelError (503 no_eligible_model)
     g. rank (-priority, est_cost, model_id); detect deciding factor
     h. build explanation (authorized counts only)                     → RoutingDecision
- 7. application: RetryPolicy.run(lambda timeout: executor.execute(selected, provider_request, timeout), deadline)
-       per-attempt timeout = min(model.timeout_s, deadline − now)
-       retryable (timeout, connection, 429, 500/502/503/504/529) → wait max(backoff, Retry-After),
+ 7. application: RetryPolicy.run(call=lambda timeout_s: executor.execute(selected, provider_request, timeout_s),
+       deadline=deadline, attempt_timeout_s=selected.timeout_s)
+       each attempt's timeout = min(attempt_timeout_s, deadline − now); no attempt starts at or
+       after the deadline
+       retryable error (connection, timeout, 429, 500/502/503/504/529) → wait max(backoff, Retry-After),
          unless the wait would reach the deadline → retry same model (≤ retry_count)
        non-retryable → stop
        → ExecutionResult | ProviderError (504 if last was timeout, else 502)
@@ -269,7 +279,7 @@ The authoritative mapping is spec FR-009.2:
 |-----------|------|--------------|
 | Missing, unknown, or disabled key, or a key shorter than 22 characters | 401 | `invalid_api_key` (type `authentication_error`) |
 | Body larger than `max_request_bytes` (checked before auth) | 413 | `payload_too_large` (type `invalid_request_error`) |
-| Schema or validation failure, `stream=true`, `n>1`, no user text, too many messages or images | 400 | `invalid_request` (type `invalid_request_error`) |
+| Malformed JSON (after authentication), schema or validation failure, `stream=true`, `n>1`, no user text, too many messages or images | 400 | `invalid_request` (type `invalid_request_error`) |
 | Explicit model unknown or not authorized (identical bodies) | 404 | `model_not_found` |
 | No authorized, configured model supports the required capabilities (step 2) | 422 | `unsupported_capability` |
 | Automatic routing, caller authorized for no models (step 1) | 403 | `no_eligible_model` |
@@ -284,8 +294,11 @@ The authoritative mapping is spec FR-009.2:
 - **Authentication**: `Authorization: Bearer <key>`. SHA-256 hashes are compared against every
   configured hash with `hmac.compare_digest`, so timing doesn't reveal a match. Disabled clients
   are rejected. There is no fallback to anonymous access. Every route except `/health` requires
-  authentication. Keys must carry at least 128 bits of randomness; presented keys under 22
-  characters are rejected before hashing; no usable key is shipped in examples or docs; key
+  authentication, and on the chat route it runs **before** the body is parsed (only the size
+  limit runs earlier), so missing or invalid keys always get 401. Keys must carry at least 128
+  bits of randomness; presented keys under 22 characters are rejected before hashing; no usable
+  key is shipped in `config/`, `docs/`, `README.md`, or `quickstart.md` (isolated test-only keys
+  are allowed in `tests/`; spec FR-002.5); key
   rotation is out of scope (spec FR-002.5, R9).
 - **Authorization**: `ClientContext.policies` must intersect `ModelDefinition.allowed_policies`.
   This is step 1 of eligibility, and it runs before the capability, availability, classification,
@@ -374,6 +387,7 @@ spec is committed.
 | App-owned retry (R2) | Exact attempt count, a closed list of retryable errors, `Retry-After`, a total deadline, and deterministic tests | Reimplements a small LiteLLM feature; LiteLLM's and the SDKs' retries must stay disabled to avoid duplicates (approved deviation) |
 | Middleware-finalized latency (R20) | The measurement covers authentication, validation, response assembly, and logging, matching SC-009 | The body's `intelliroute.latency_ms` is only provisional; the routing record holds the authoritative value |
 | Body-size check before authentication (R21) | Oversized bodies are never read or parsed | Unauthenticated oversized requests get 413 instead of 401 (the limit isn't sensitive) |
+| Chat route parses the body itself, after authentication (R21) | Missing or invalid keys always get 401, even with malformed JSON; authenticated malformed requests still get a routing record | No automatic FastAPI body binding; the route calls `model_validate_json` and the error handler maps its errors |
 | Queue-based logging (R14) | File and console writes never block the event loop | One extra listener thread; logs must be flushed on shutdown |
 | Heuristic token estimation (R4) | Deterministic, no dependencies, provider-neutral | Estimates can be off by ±20–30%; covered by the output reserve and large context windows |
 | Static config, applied on restart | Simple, validated as a whole, no partial states | No hot reload (future: dynamic configuration) |

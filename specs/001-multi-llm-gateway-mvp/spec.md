@@ -122,6 +122,21 @@ Decisions approved by the project owner after `/speckit-analyze`:
 - Q: What identifies the tenant in logs? → A: `client_id` serves as the tenant identifier for
   the single-organization MVP (constitution Principle V; plan Complexity Tracking).
 
+### Session 2026-12-31 (final analysis remediation)
+
+Decisions approved by the project owner after the third `/speckit-analyze`:
+
+- Q: In what order are size, authentication, and JSON parsing checked? → A: Body-size limit
+  (413), then authentication (401), then JSON parsing and schema validation (400). A missing or
+  invalid key with malformed JSON gets 401. A valid key with malformed JSON gets 400 and a
+  routing record (FR-002.2, FR-009.2).
+- Q: Where is the "no usable example credential" rule applied? → A: To shipped configuration and
+  user-facing documentation (`config/`, `docs/`, `README.md`, `quickstart.md`). Isolated
+  test-only keys are allowed in `tests/conftest.py` and `tests/fixtures/clients.test.yaml`
+  (FR-002.5).
+- Q: What does "transient error" mean? → A: The same category as "retryable error" (FR-009.4).
+  This spec uses "retryable"; "transient" remains in enum and mock-behavior names.
+
 ## User Scenarios & Testing *(mandatory)*
 
 **Actors**
@@ -160,6 +175,12 @@ request, and confirm that a well-formed OpenAI-compatible response comes back wi
    routing, **When** that model is available and the caller is allowed to use it, **Then** the
    gateway runs the request on that exact model and states in the routing reason that the client
    requested it.
+5. **Given** a running gateway, **When** the unauthenticated health endpoint is called, **Then**
+   it reports `ok` (or `degraded` when no model is available) with the configured and available
+   model counts and no model identifiers (FR-001.4).
+6. **Given** an authenticated client, **When** it lists models, **Then** only the models it is
+   authorized to use are returned, with no credential references, provider endpoints, or provider
+   model strings, and restricted models are neither listed nor counted (FR-001.5).
 
 ---
 
@@ -189,6 +210,9 @@ others.
 5. **Given** a presented key shorter than 22 characters, **When** it reaches the gateway,
    **Then** it is rejected with the same authentication error as an unknown key, without a hash
    lookup (FR-002.5).
+6. **Given** a request with a missing or invalid API key and a malformed JSON body, **When** it
+   reaches the gateway, **Then** the gateway returns 401, because authentication runs before the
+   body is parsed.
 
 ---
 
@@ -342,6 +366,9 @@ using mocked providers, and confirm the HTTP status, error code, and message for
     image attachments than the configured maximum (default 0), **When** it is submitted by an
     authenticated client, **Then** the gateway returns HTTP 400 `invalid_request` with `param`
     identifying the offending field.
+13. **Given** an authenticated client that sends a malformed JSON body, **When** it is submitted,
+    **Then** the gateway returns HTTP 400 `invalid_request` (with `param` null and no submitted
+    content echoed), and a routing record with status `invalid_request` is emitted.
 
 ---
 
@@ -481,7 +508,9 @@ confirm that each produces exactly one structured routing record with all requir
   authentication error before classification, routing, or any provider call. All three cases MUST
   return an identical response body, apart from the request identifier, so a caller can't tell
   whether a key exists. (The only check that runs earlier is the request-body size limit,
-  FR-001.8: an oversized body gets HTTP 413 whatever its credentials.)
+  FR-001.8: an oversized body gets HTTP 413 whatever its credentials. The JSON body is parsed and
+  validated only **after** authentication, so a missing or invalid key gets 401 even when the
+  body is malformed.)
 - **FR-002.3**: Each API key MUST be associated with a client identifier and a set of granted
   usage policies.
 - **FR-002.4**: The gateway MUST store only SHA-256 hashes of client API keys, never the keys
@@ -491,11 +520,18 @@ confirm that each produces exactly one structured routing record with all requir
   identifier.
 - **FR-002.5**: API keys MUST contain at least 128 bits of cryptographic randomness, generated
   with a cryptographically secure random generator. The documented key-generation procedure MUST
-  meet this requirement, and no shipped example or documentation may contain a usable key.
-  Because the gateway stores only hashes, it can't measure entropy. As a runtime safeguard, it
-  MUST reject any presented key shorter than 22 characters (the length of 128 bits in URL-safe
-  base64) with the standard authentication error, without a hash lookup. API key rotation is out
-  of MVP scope.
+  meet this requirement.
+  - **No usable example key**: shipped application configuration and user-facing documentation
+    (`config/`, `docs/`, `README.md`, and `quickstart.md`) MUST NOT contain a usable key.
+  - **Test-only keys** are permitted only in `tests/conftest.py` and
+    `tests/fixtures/clients.test.yaml`. They MUST be isolated to test configuration, MUST NOT
+    authenticate against any live deployment, MUST NOT grant access to real providers, and MUST
+    NOT be production credentials.
+  - **Runtime safeguard**: the gateway stores only hashes, so it can't measure entropy. It MUST
+    reject any presented key shorter than 22 characters (the length of 128 bits in URL-safe
+    base64) with the standard authentication error, without a hash lookup.
+
+  API key rotation is out of MVP scope.
 
 **FR-003 — Model Registry**
 
@@ -508,7 +544,7 @@ confirm that each produces exactly one structured routing record with all requir
   - output token price;
   - availability status;
   - routing priorities: one integer per classification the model is suitable for (higher means
-    preferred). Leaving out a classification means the model is not eligible for it;
+    preferred; valid values 0–1000, as defined in data-model §2.1). Leaving out a classification means the model is not eligible for it;
   - allowed usage policies.
 - **FR-003.2**: System MUST support at least these capability labels: `chat`, `structured_output`,
   `tool_calling`, `vision`, `advanced_reasoning`, and `long_context`.
@@ -700,7 +736,9 @@ confirm that each produces exactly one structured routing record with all requir
 
 - **FR-008.1**: System MUST return the selected model's reply in OpenAI-compatible
   chat-completion response format, including identifier, creation time, model, choices
-  (message and finish reason), and usage when available.
+  (message and finish reason), and usage when available. The provider's `finish_reason` is passed
+  through unchanged, including `length` and `content_filter`. Such responses are still successful
+  (HTTP 200), so clients can tell when output was truncated or filtered.
 - **FR-008.2**: The `model` field in the response MUST be the public registry identifier of the
   model that actually served the request (equal to `intelliroute.selected_model`). The
   provider-specific model string MUST NOT be exposed.
@@ -722,7 +760,7 @@ confirm that each produces exactly one structured routing record with all requir
   |----------|------|--------|
   | Missing, unknown, or disabled API key | 401 | `invalid_api_key` |
   | Request body larger than the configured limit (FR-001.8) | 413 | `payload_too_large` |
-  | Invalid request (schema, unsupported parameter value, no user text, too many messages or image attachments) | 400 | `invalid_request` |
+  | Invalid request from an authenticated caller (malformed JSON, schema, unsupported parameter value, no user text, too many messages or image attachments) | 400 | `invalid_request` |
   | Explicit model doesn't exist, or its existence must not be disclosed to this caller (identical responses) | 404 | `model_not_found` |
   | Required capabilities not supported by any configured model the caller is authorized to use (FR-005.2 step 2) | 422 | `unsupported_capability` |
   | Automatic routing; caller not authorized to use any model (step 1) | 403 | `no_eligible_model` |
@@ -739,7 +777,9 @@ confirm that each produces exactly one structured routing record with all requir
 - **FR-009.3**: Invalid model configuration MUST be detected at startup and MUST stop the gateway
   from serving traffic, with an error naming the offending entry and field.
 - **FR-009.4**: In this version, System MUST NOT fall back to a different model or provider after
-  a provider failure. Retries on the **same** model follow these rules:
+  a provider failure. Retries on the **same** model follow these rules. (*Terminology*:
+  "retryable error" is the standard term. "Transient error", used in enum, code, and mock-behavior
+  names, means the same category.)
   - **Retryable**: connection errors; timeouts (including HTTP 408); rate-limit errors (HTTP 429);
     retryable provider 5xx errors (HTTP 500, 502, 503, 504, and 529 "overloaded").
   - **Not retryable**:
@@ -893,7 +933,9 @@ listed here for traceability and refined in the implementation plan.
   (100% of scenarios covered by automated tests), and 0 error responses contain credentials, stack
   traces, prompt content, or any information about models the caller is not authorized to use.
 - **SC-008**: An administrator can add a new model, or change routing priorities, and see the
-  change take effect after a restart, with 0 code changes.
+  change take effect after a restart, with 0 code changes. In the single-process MVP the gateway
+  is briefly unavailable during the restart; this is acceptable, because hot reload is out of
+  scope.
 - **SC-009**: Gateway routing overhead is measured with this benchmark:
   - **Measurement boundary**: the request middleware measures `latency_ms` from the moment the
     request reaches the application until the response is prepared (status, headers, and body
@@ -964,7 +1006,12 @@ listed here for traceability and refined in the implementation plan.
   security and tenant isolation, the requirement to build on LiteLLM, testing with mocked
   providers, and the phased-adoption clause of Principle V.
 - **Provider-abstraction library**: LiteLLM, for executing requests against OpenAI, Anthropic,
-  Google Gemini, and vLLM-served models.
+  Google Gemini, and vLLM-served models. The version is pinned by the committed lockfile, with an
+  upper bound on LiteLLM's minor version (plan §Dependency management).
+- **Behavior when a dependency is unavailable**: an unreachable provider or vLLM endpoint
+  produces retryable connection or timeout errors, handled per FR-009.4 (same-model retries
+  within the deadline, then 502 or 504). Missing provider credentials are handled at startup per
+  FR-010.4. The MVP has no other runtime service dependencies (NFR-013).
 - **Provider accounts** (optional, needed only for live use): credentials for whichever real
   providers are enabled. None are needed for development or automated testing. Paid providers are
   never called by the test suite.

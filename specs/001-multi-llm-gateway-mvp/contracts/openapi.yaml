@@ -23,6 +23,10 @@ paths:
       description: |
         `model: "auto"` triggers automatic routing. Any other value is an explicit request for that
         registered model (no substitution). Streaming is not supported in the MVP.
+
+        Processing order: the body-size limit is checked first (413), then authentication (401),
+        and only then is the JSON body parsed and validated (400). A missing or invalid API key
+        therefore always yields 401, even when the body is malformed JSON.
       requestBody:
         required: true
         content:
@@ -108,7 +112,8 @@ components:
   responses:
     InvalidRequest:
       description: |
-        Malformed request or unsupported parameter (e.g. stream=true, n>1), more messages than the
+        Malformed JSON (from an authenticated caller; `param` is null), malformed request or
+        unsupported parameter (e.g. stream=true, n>1), more messages than the
         configured limit (default 256), or more image parts than the configured limit (default 0,
         i.e. images disabled). `param` names the offending field; submitted values are never echoed.
       headers: { X-IntelliRoute-Request-Id: { $ref: '#/components/headers/RequestId' } }
@@ -177,7 +182,7 @@ components:
               value:
                 error: { message: "No eligible model: unavailable=2, context_window_exceeded=1", type: no_eligible_model, code: no_eligible_model, param: null, request_id: req_x }
     ProviderError:
-      description: Provider failed (non-transient, or transient after retries). No raw provider details.
+      description: Provider failed (a non-retryable error, or a retryable error after retries were exhausted or cut short by the deadline). No raw provider details.
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }

@@ -34,17 +34,21 @@ alternatives that were rejected.
 
 - **Decision** (owner-approved 2026-12-31, spec FR-006.3 and FR-009.4): `RetryPolicy` in the
   application layer is the **only** retry mechanism.
-  - **What is retried**: only errors in the `transient_timeout` or `transient` categories (R12):
-    connection errors, timeouts, rate limits, and retryable 5xx.
+  - **What is retried**: only **retryable errors**, i.e. the `transient_timeout` or `transient`
+    categories (R12): connection errors, timeouts, rate limits, and retryable 5xx. ("Transient
+    error" in code and enum names means the same category as "retryable error".)
   - **Budget**: up to `retry_count` retries after the first attempt (default 2, range 0–2), on the
     same model.
   - **Backoff**: exponential, `backoff_base_s × 2^(n−1)` before retry *n* (defaults 0.5 s, then
     1 s), with no jitter. If the error carries `retry_after_s`, the wait is
     `max(backoff, retry_after_s)`.
-  - **Deadline**: `deadline = request start + total_deadline_s` (default 60 s), passed in by the
-    API layer as a plain monotonic timestamp. Each attempt's timeout is
-    `min(model.timeout_s, deadline − now)`. A retry whose wait would end at or after the deadline
-    isn't started, and the last error is returned.
+  - **Interface**: `run(call, deadline, attempt_timeout_s)`. The application service passes the
+    selected model's `timeout_s` as `attempt_timeout_s`.
+  - **Deadline**: `deadline = request start + total_deadline_s` (default 60 s), an **absolute**
+    monotonic timestamp passed in by the API layer. Each attempt's timeout is
+    `min(attempt_timeout_s, deadline − now)`. No attempt starts at or after the deadline. A retry
+    whose wait would end at or after the deadline isn't started, and the last error is returned.
+    Backoff waits count against the deadline.
   - **No duplicate retries**: LiteLLM is called with `num_retries=0` and `max_retries=0`, and the
     Router is never used (R1). Attempts are therefore never multiplied.
   - **Plain inputs only**: `RetryPolicy` receives `retry_count`, `backoff_base_s`,
@@ -221,10 +225,15 @@ alternatives that were rejected.
     from a CSPRNG. The documented generator, `'ir_' + secrets.token_urlsafe(32)`, gives 256 bits.
     The key store rejects any presented key shorter than 22 characters before hashing, and
     returns the same 401 as for an unknown key.
-  - No usable key is shipped. The committed `config/clients.example.yaml` holds a placeholder
-    entry, which matches no real key, plus instructions. Each developer generates a local key and
-    stores its hash in the git-ignored `config/clients.local.yaml`. Test keys in fixtures are
-    random strings of at least 22 characters.
+  - No usable key is shipped in `config/`, `docs/`, `README.md`, or `quickstart.md`. The
+    committed `config/clients.example.yaml` holds a placeholder entry, which matches no real key,
+    plus instructions. Each developer generates a local key and stores its hash in the
+    git-ignored `config/clients.local.yaml`.
+  - **Test-only keys** (owner-approved 2026-12-31, analysis finding A1) are allowed only in
+    `tests/conftest.py` (plaintext) and `tests/fixtures/clients.test.yaml` (hashes). They are
+    random strings of at least 22 characters, used only by test apps built from test fixtures.
+    They must not authenticate against any live deployment, grant access to real providers, or
+    be used as production credentials.
   - Key rotation (two active keys for one client) is out of MVP scope. A key is replaced by
     changing its hash and restarting.
 - **Rationale**: Clarification Q3. Unsalted SHA-256 is enough because API keys are high-entropy
@@ -328,11 +337,23 @@ alternatives that were rejected.
 - **Decision**:
   - Standard-library `logging` with a small JSON formatter (one JSON object per line).
   - **Non-blocking writes** (owner-approved 2026-12-31): request-path code logs through a
-    `logging.handlers.QueueHandler` into an unbounded `queue.SimpleQueue`. A
+    `logging.handlers.QueueHandler` into a **bounded** `queue.Queue(maxsize=log_queue_capacity)`
+    (setting `INTELLIROUTE_LOG_QUEUE_CAPACITY`, default 10,000). A
     `logging.handlers.QueueListener`, running on its own thread, holds the real console or file
-    handler and does the writing. The listener starts and stops in the app lifespan and is
-    flushed on shutdown. File and console I/O therefore never block the event loop (constitution
-    Principle IV, spec NFR-011).
+    handler and does the writing. File and console I/O therefore never block the event loop
+    (constitution Principle IV, spec NFR-011).
+    - **Enqueue never blocks**: a small `QueueHandler` subclass overrides `enqueue` to call
+      `put_nowait`.
+    - **Overflow handling**: when the queue is full, the record is dropped (never blocking the
+      request) and a thread-safe `dropped_records` counter is incremented.
+    - **Dropped-log counter**: the listener writes a `log_records_dropped` warning event with the
+      count since the last report, at most once per 60 seconds while drops occur, and once at
+      shutdown. The counter is also readable in tests.
+    - **Safe shutdown**: the lifespan stops the listener with `QueueListener.stop()`, which
+      flushes the records already queued before returning; then it reports any drops.
+
+    Standard library only; no new dependency. (Analysis finding R3 replaced the earlier
+    unbounded queue.)
   - `contextvars` variables hold the request ID and, after authentication, the `client_id` (the
     tenant identifier). A filter stamps them onto every record as it is created, before
     enqueueing, so context is never lost across threads.
@@ -475,10 +496,29 @@ alternatives that were rejected.
   - A 413 is logged as one `request_rejected` event: request id, reason, and declared length, but
     no client identity and no body. It produces no routing record, because the request was never
     authenticated.
-- **Why the body check runs before authentication**: FastAPI reads and parses the body before
-  running endpoint dependencies such as the authentication dependency. Only middleware can stop
-  an oversized body before it is read. The limit itself isn't sensitive, so returning 413 before
-  401 reveals nothing useful.
+- **Why the body check runs before authentication**: only middleware can stop an oversized body
+  before it is read. The limit itself isn't sensitive, so returning 413 before 401 reveals
+  nothing useful.
+- **Authentication before JSON parsing** (owner-approved 2026-12-31, analysis finding I7): when
+  an endpoint declares a Pydantic body parameter, FastAPI reads and parses the JSON body
+  *before* it runs dependencies such as `require_client`. A malformed body would then get 400
+  even without a valid key, and an authenticated malformed request would get no routing record.
+  So the chat route declares **no** body parameter. It:
+  1. accepts the raw FastAPI `Request` (the middleware has already enforced the size limit);
+  2. authenticates with `require_client`;
+  3. reads `await request.body()`;
+  4. validates with `ChatCompletionRequest.model_validate_json(...)`;
+  5. maps to domain objects (`api/mappers.py`);
+  6. calls the application service.
+
+  The resulting behavior:
+
+  | Request | Result |
+  |---------|--------|
+  | Missing key + malformed JSON | 401 |
+  | Invalid key + malformed JSON | 401 |
+  | Valid key + malformed JSON | 400 `invalid_request` (`param` null), with a minimal routing record |
+  | Oversized body (any key) | 413 |
 - **Why messages and images are checked in the mapper**: the limits are runtime settings, which
   static Pydantic schema bounds can't express. Checking during API-to-domain conversion keeps the
   schemas static and the limits configurable.

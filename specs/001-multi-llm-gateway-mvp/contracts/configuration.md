@@ -176,10 +176,16 @@ secure generator. The command below produces 256 bits:
 Give the client the first line and store only the second. The gateway rejects any presented key
 shorter than 22 characters before hashing it.
 
-**No usable key is shipped**: `config/clients.example.yaml` contains only a placeholder hash
+**No usable key is shipped** (spec FR-002.5): no usable key appears in `config/`, `docs/`,
+`README.md`, or `quickstart.md`. `config/clients.example.yaml` contains only a placeholder hash
 that matches no real key. For local development, generate your own key with the command above
-and put its hash in the git-ignored `config/clients.local.yaml`. Key rotation (two active keys
-for one client) is out of MVP scope.
+and put its hash in the git-ignored `config/clients.local.yaml`.
+
+**Test-only keys** are allowed only in `tests/conftest.py` and `tests/fixtures/clients.test.yaml`.
+They are isolated to test apps built from test fixtures, must not authenticate against any live
+deployment, must not grant access to real providers, and are never production credentials.
+
+Key rotation (two active keys for one client) is out of MVP scope.
 
 ## 4. Environment variables
 
@@ -195,6 +201,7 @@ for one client) is out of MVP scope.
 | `INTELLIROUTE_MAX_REQUEST_BYTES` | Maximum request body size; larger bodies get 413 | `1048576` (1 MB) |
 | `INTELLIROUTE_MAX_MESSAGES` | Maximum messages per request; more get 400 | `256` |
 | `INTELLIROUTE_MAX_IMAGES` | Maximum image parts per request; more get 400 (`0` disables images) | `0` |
+| `INTELLIROUTE_LOG_QUEUE_CAPACITY` | Capacity of the bounded logging queue; when full, records are dropped (never blocking requests) and counted in `log_records_dropped` events | `10000` |
 | `INTELLIROUTE_LOG_LEVEL` | Log level | `INFO` |
 | `INTELLIROUTE_HOST`, `INTELLIROUTE_PORT` | Bind address | `0.0.0.0`, `8000` |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, … | Provider credentials, named by each model's `api_key_env` | unset |

@@ -27,9 +27,8 @@ deferred under the phased-adoption clause of
 them: production-grade metrics, LLM tracing, and dashboards that let operators monitor and govern
 the gateway's cost, quality, and latency trade-offs.
 
-Earlier documents called this feature "Gateway metrics & tracing". The constitution v1.1.0 Sync
-Impact Report comment still uses that informal name. "Gateway Metrics and Distributed Tracing" is
-the canonical name.
+Earlier documents called this feature "Gateway metrics & tracing"; that informal name is no longer
+used. "Gateway Metrics and Distributed Tracing" is the canonical name.
 
 ### Why this stub exists (governance)
 
