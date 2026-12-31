@@ -1,0 +1,5 @@
+# Empty registry (T019): valid; /health reports "degraded". Declares the same policies as
+# models.test.yaml so clients.test.yaml still passes the cross-file policy check.
+version: 1
+policies: [general, internal-only, sensitive-data, text-only, unassigned]
+models: []

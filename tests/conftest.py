@@ -1,22 +1,47 @@
-"""Suite-wide safety fixtures (research R18; spec SC-010, NFR-010).
+"""Suite-wide fixtures (research R18; spec SC-010, NFR-010; tasks.md T006, T019, T029).
 
 Every test runs with outbound network access blocked (loopback stays allowed) and with provider
-credentials and ``INTELLIROUTE_*`` settings removed from the environment.
+credentials and ``INTELLIROUTE_*`` settings removed from the environment. App tests build the
+gateway from test fixtures with `app_factory` and talk to it in-process through `client`.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import json
+import logging
 import os
 import socket
+import threading
 from asyncio import proactor_events, selector_events
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
+from fastapi import FastAPI
 
+from intelliroute.api.app import create_app
+from intelliroute.infrastructure.config.settings import Settings
+from intelliroute.infrastructure.logging import JsonFormatter
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 PROVIDER_CREDENTIAL_VARS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")
 SETTINGS_PREFIX = "INTELLIROUTE_"
+
+# TEST-ONLY API keys (spec FR-002.5; T019). Random strings of at least 22 characters whose SHA-256
+# hashes are in tests/fixtures/clients.test.yaml. They authenticate only against test apps built
+# from test fixtures, never against a live deployment, and grant no access to real providers.
+TEST_API_KEYS: dict[str, str] = {
+    "client-general": "irtest_kF_1VrfKcP-YdFyN8VWZ499w-byRc-75",
+    "client-internal": "irtest_I4dLn7g_9w2lWcS0JcJpdq-e11zzij4k",
+    "client-sensitive": "irtest_c_bp1e0BFftjkIIAYLuRv846MiSrbG7v",
+    "client-text-only": "irtest_9b91ud1esyemPgiCLP8lGA6lQ01CzlbS",
+    "client-disabled": "irtest_kZMTbAaqLlZInAQZAKELosl330CHpB3R",
+    "client-unassigned": "irtest_tBUpND92cofVHjnaPhNLOtMm2wqvOnHY",
+}
 
 
 class NetworkAccessBlockedError(RuntimeError):
@@ -98,3 +123,85 @@ def _isolated_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in list(os.environ):
         if name.upper().startswith(SETTINGS_PREFIX):
             monkeypatch.delenv(name, raising=False)
+
+
+# --- App and log fixtures (T029) ----------------------------------------------------------------
+
+
+class LogCapture(logging.Handler):
+    """Collects the gateway's JSON log lines, as written by the logging listener thread."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setFormatter(JsonFormatter())
+        self._lock = threading.Lock()
+        self._lines: list[str] = []
+        self.apps: list[FastAPI] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        line = self.format(record)
+        with self._lock:
+            self._lines.append(line)
+
+    def flush_apps(self) -> None:
+        """Wait until every running app's listener has written all queued records."""
+        for app in self.apps:
+            listener = getattr(app.state, "log_listener", None)
+            if listener is not None and listener._thread is not None:
+                listener.queue.join()
+
+    @property
+    def lines(self) -> list[str]:
+        self.flush_apps()
+        with self._lock:
+            return list(self._lines)
+
+    @property
+    def events(self) -> list[dict[str, Any]]:
+        return [json.loads(line) for line in self.lines]
+
+    def find(self, event: str) -> list[dict[str, Any]]:
+        return [e for e in self.events if e.get("event") == event]
+
+
+AppFactory = Callable[..., Awaitable[FastAPI]]
+
+
+@pytest.fixture
+def log_capture() -> LogCapture:
+    return LogCapture()
+
+
+@pytest.fixture
+async def app_factory(log_capture: LogCapture) -> AsyncIterator[AppFactory]:
+    """Build an app from fixture files (plus `Settings` overrides) and run its lifespan."""
+    async with AsyncExitStack() as stack:
+
+        async def factory(
+            models: str | Path = "models.test.yaml",
+            routing: str | Path = "routing.test.yaml",
+            clients: str | Path = "clients.test.yaml",
+            **overrides: Any,
+        ) -> FastAPI:
+            settings = Settings(  # type: ignore[call-arg]
+                _env_file=None,
+                models_file=FIXTURES / models,
+                routing_file=FIXTURES / routing,
+                clients_file=FIXTURES / clients,
+                **overrides,
+            )
+            app = create_app(settings, log_handler=log_capture)
+            await stack.enter_async_context(app.router.lifespan_context(app))
+            log_capture.apps.append(app)
+            return app
+
+        yield factory
+
+
+@pytest.fixture
+async def client(app_factory: AppFactory) -> AsyncIterator[httpx.AsyncClient]:
+    """An in-process client for an app built from the default test fixtures."""
+    app = await app_factory()
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as http:
+        yield http

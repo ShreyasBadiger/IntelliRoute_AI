@@ -1,0 +1,17 @@
+# Routing rules for tests (T019): the defaults from contracts/configuration.md §2.
+version: 1
+thresholds:
+  moderate_min_tokens: 300
+  moderate_min_turns: 3
+  complex_min_tokens: 2000
+  complex_min_turns: 8
+  long_context_min_tokens: 32000
+  default_output_reserve_tokens: 1024
+keywords:
+  reasoning: [step by step, analyze, analyse, compare, prove, derive, trade-off, tradeoffs, root cause, evaluate]
+  extraction: [extract, as json, json schema, structured output, parse into]
+classification_capabilities:
+  structured_extraction: [structured_output]
+  complex_reasoning: [advanced_reasoning]
+  moderate: []
+  simple: []

@@ -1,0 +1,17 @@
+# Example clients file (contracts/configuration.md §3). NO USABLE KEY IS SHIPPED (spec FR-002.5):
+# the hash below is a placeholder that matches no real key.
+#
+# For local development:
+#   1. Generate a key with at least 128 bits of randomness (this command gives 256 bits):
+#        python -c "import secrets,hashlib;k='ir_'+secrets.token_urlsafe(32);print(k);print(hashlib.sha256(k.encode()).hexdigest())"
+#      Keep the first line (the key) private; give it only to the client.
+#   2. Copy this file to config/clients.local.yaml (git-ignored) and paste the second line (the
+#      SHA-256 hash) as key_sha256.
+#   3. Set INTELLIROUTE_CLIENTS_FILE=config/clients.local.yaml.
+# Never commit clients.local.yaml or any plaintext key.
+version: 1
+clients:
+  - client_id: demo-app
+    key_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    enabled: true
+    policies: [general]

@@ -1,0 +1,24 @@
+# TEST-ONLY clients (T019; spec FR-002.5). These hashes belong to random test keys listed in
+# tests/conftest.py (TEST_API_KEYS). They are valid only for test apps built from these fixtures,
+# never against a live deployment, and grant no access to real providers.
+version: 1
+clients:
+  - client_id: client-general
+    key_sha256: "0ea0e235645aac7bd8597fefecd0ab8e05461cafcbf0d29330ecf91af9bc1043"
+    policies: [general]
+  - client_id: client-internal
+    key_sha256: "9fcb46ecabec94b22ae910b05e782f594a19fa9a4805b5d13645ee2d75a529da"
+    policies: [internal-only]
+  - client_id: client-sensitive
+    key_sha256: "2c9583dd99e96511b5800ab3c3e536b8eaa6bd570ebbc8e59c6c73d4d020d438"
+    policies: [sensitive-data]
+  - client_id: client-text-only
+    key_sha256: "53599116a8894bb7caaa104419b8b3c41c167c4b8225039705e44d932dcc2110"
+    policies: [text-only]
+  - client_id: client-disabled
+    key_sha256: "9d50fa5c9703d9b75556d889d6c59b46310f3f13993aa29cc400ef3047ce3473"
+    enabled: false
+    policies: [general]
+  - client_id: client-unassigned
+    key_sha256: "586a421062d1a332f73bb105aa003e26e3b5af537d06d1a8c5d737adcf4120a1"
+    policies: [unassigned]

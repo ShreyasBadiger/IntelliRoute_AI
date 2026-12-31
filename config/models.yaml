@@ -1,0 +1,64 @@
+# Real-provider model registry (contracts/configuration.md §1). Contains no secrets: credentials are
+# referenced only by environment-variable name (api_key_env). OpenAI is declared `required`, so a
+# missing OPENAI_API_KEY fails startup (quickstart S15). For local mock-only use, point
+# INTELLIROUTE_MODELS_FILE at config/models.mock.yaml instead.
+version: 1
+policies: [general, internal-only, sensitive-data]
+
+providers:                             # optional; providers not listed default to credentials: optional
+  openai:    { credentials: required } # missing OPENAI_API_KEY fails startup
+  anthropic: { credentials: optional } # missing key -> its models are unavailable (credentials_missing)
+
+models:
+  - id: fast-small
+    provider: openai
+    provider_model: openai/gpt-4o-mini
+    capabilities: [chat, structured_output, tool_calling]
+    context_window: 128000
+    pricing: { input_per_mtok: "0.15", output_per_mtok: "0.60" }
+    priorities: { simple: 900, moderate: 600, structured_extraction: 500 }
+    allowed_policies: [general, internal-only]
+    timeout_s: 20
+    api_key_env: OPENAI_API_KEY
+
+  - id: deep-reasoner
+    provider: anthropic
+    provider_model: anthropic/claude-sonnet-4-5
+    capabilities: [chat, advanced_reasoning, structured_output, tool_calling, vision, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "3.00", output_per_mtok: "15.00" }
+    priorities: { complex_reasoning: 900, structured_extraction: 300, moderate: 200 }
+    allowed_policies: [general, internal-only, sensitive-data]
+    api_key_env: ANTHROPIC_API_KEY
+
+  - id: gemini-flash
+    provider: gemini
+    provider_model: gemini/gemini-2.0-flash
+    capabilities: [chat, structured_output, vision, long_context]
+    context_window: 1000000
+    pricing: { input_per_mtok: "0.10", output_per_mtok: "0.40" }
+    priorities: { simple: 800, moderate: 700 }
+    allowed_policies: [general]
+    api_key_env: GEMINI_API_KEY
+
+  - id: onprem-llama
+    provider: vllm
+    provider_model: hosted_vllm/meta-llama/Llama-3.1-8B-Instruct
+    api_base: http://vllm.internal:8000/v1
+    capabilities: [chat]
+    context_window: 8192
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    priorities: { simple: 700 }
+    allowed_policies: [internal-only, sensitive-data]
+
+  - id: mock-general
+    provider: mock
+    provider_model: mock/general
+    capabilities: [chat, structured_output, advanced_reasoning, tool_calling, vision]
+    context_window: 32000
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    priorities: { simple: 100, moderate: 100, complex_reasoning: 100, structured_extraction: 100 }
+    allowed_policies: [general]
+    mock:
+      behavior: echo
+      latency_ms: 0

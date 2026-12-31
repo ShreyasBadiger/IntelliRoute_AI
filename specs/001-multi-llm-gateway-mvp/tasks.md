@@ -114,8 +114,8 @@ factory with the health endpoint. Every later milestone needs these.
 
 ### Domain foundations
 
-- [ ] T008 [P] Define the domain enums in `src/intelliroute/domain/types.py` as `enum.StrEnum`, using exactly the values in data-model.md §1: `Classification`, `Capability`, `Provider`, `AvailabilityReason`, `ExclusionReason`, `DecidingFactor`, `ExecutionStatus`, `ProviderErrorCategory`, `ProviderExecutionStatus`, `CredentialPolicy`, `MockBehaviorKind`. Keep the `ExclusionReason` members in evaluation order.
-- [ ] T009 [P] Define frozen dataclasses for the configured entities in `src/intelliroute/domain/models.py`:
+- [X] T008 [P] Define the domain enums in `src/intelliroute/domain/types.py` as `enum.StrEnum`, using exactly the values in data-model.md §1: `Classification`, `Capability`, `Provider`, `AvailabilityReason`, `ExclusionReason`, `DecidingFactor`, `ExecutionStatus`, `ProviderErrorCategory`, `ProviderExecutionStatus`, `CredentialPolicy`, `MockBehaviorKind`. Keep the `ExclusionReason` members in evaluation order.
+- [X] T009 [P] Define frozen dataclasses for the configured entities in `src/intelliroute/domain/models.py`:
   - `ModelDefinition`, citing data-model.md `ModelDefinition.model_id`, `.provider`, `.provider_model`, `.capabilities`, `.context_window`, `.input_price_per_mtok`, `.output_price_per_mtok`, `.available`, `.availability_reason`, `.priorities`, `.allowed_policies`, `.timeout_s`, `.execution`;
   - `ExecutionTarget` and `MockBehavior` (the `ModelDefinition.execution` sub-fields), citing data-model.md §2.1 `MockBehavior.kind`, `MockBehavior.latency_ms` (≥ 0), `MockBehavior.fixed_content` (only with `fixed`), and `MockBehavior.retry_after_s` (≥ 0; only with `rate_limited`);
   - `ApiClient`, citing data-model.md §2.3 `ApiClient.client_id` (pattern `^[a-z0-9][a-z0-9._-]{0,63}$`, unique), `ApiClient.key_sha256` (32 bytes, unique across clients, never logged), `ApiClient.enabled`, and `ApiClient.policies` (every entry exists in the registry's policies);
@@ -123,7 +123,7 @@ factory with the health endpoint. Every later milestone needs these.
   - `RoutingRules`, citing data-model.md §2.4 `RoutingRules.moderate_min_tokens`, `.moderate_min_turns`, `.complex_min_tokens`, `.complex_min_turns`, `.long_context_min_tokens`, `.default_output_reserve_tokens`, `.reasoning_keywords`, `.extraction_keywords`, `.classification_capabilities`, and the §2.4 rules: `moderate_min_tokens < complex_min_tokens < long_context_min_tokens`, `moderate_min_turns < complex_min_turns`, and keyword lists of non-empty lowercase strings with no duplicates.
 
   Use `Decimal` for prices. Mapping fields are frozen (for example with `types.MappingProxyType`). Depends on T008.
-- [ ] T010 [P] Define frozen dataclasses for the per-request entities in `src/intelliroute/domain/routing_types.py`:
+- [X] T010 [P] Define frozen dataclasses for the per-request entities in `src/intelliroute/domain/routing_types.py`:
   - `RoutingRequest`, citing data-model.md `RoutingRequest.requested_model`, `.user_texts`, `.all_text_chars`, `.message_count`, `.turn_count`, `.image_count`, `.has_tools`, `.structured_output_requested`, `.max_output_tokens`;
   - `ClassificationResult` (`.classification`, `.matched_rules`, `.estimated_input_tokens`);
   - `CandidateEvaluation` (`.model_id`, `.eligible`, `.exclusion`, `.priority`, `.estimated_cost_usd`);
@@ -132,15 +132,15 @@ factory with the health endpoint. Every later milestone needs these.
   - `TokenUsage` and `AssistantMessage`.
 
   Depends on T008, T009.
-- [ ] T011 [P] Define the domain errors in `src/intelliroute/domain/errors.py`: `NoAvailableModelsError`, `ModelNotFoundError`, `NoAuthorizedModelsError`, `UnsupportedCapabilityError(unsatisfied)`, `NoEligibleModelError(excluded_counts)` (data-model §2.8 error table), and `ProviderError`, citing data-model.md `ProviderError.category`, `.status_code`, `.error_class`, `.retry_after_s`. Error messages must never carry provider text or model ids other than the one requested. Depends on T008.
-- [ ] T012 Implement `ModelRegistry` in `src/intelliroute/domain/registry.py`, citing data-model.md `ModelRegistry.models` and `ModelRegistry.policies`. Methods: `get(model_id)`, `available_count()`, `authorized_for(policies)`. Sort the models by `model_id` when the registry is built, and allow an empty registry. Depends on T009.
-- [ ] T013 [P] Define the ports in `src/intelliroute/domain/ports.py`:
+- [X] T011 [P] Define the domain errors in `src/intelliroute/domain/errors.py`: `NoAvailableModelsError`, `ModelNotFoundError`, `NoAuthorizedModelsError`, `UnsupportedCapabilityError(unsatisfied)`, `NoEligibleModelError(excluded_counts)` (data-model §2.8 error table), and `ProviderError`, citing data-model.md `ProviderError.category`, `.status_code`, `.error_class`, `.retry_after_s`. Error messages must never carry provider text or model ids other than the one requested. Depends on T008.
+- [X] T012 Implement `ModelRegistry` in `src/intelliroute/domain/registry.py`, citing data-model.md `ModelRegistry.models` and `ModelRegistry.policies`. Methods: `get(model_id)`, `available_count()`, `authorized_for(policies)`. Sort the models by `model_id` when the registry is built, and allow an empty registry. Depends on T009.
+- [X] T013 [P] Define the ports in `src/intelliroute/domain/ports.py`:
   - the `ModelExecutor` protocol: `async execute(model: ModelDefinition, request: ProviderRequest, timeout_s: float) -> ExecutionResult`, which raises `ProviderError`;
   - the `Clock` protocol: `monotonic() -> float` and `async sleep(seconds: float)`, so retry and deadline logic can be tested with a fake clock. Also a `SystemClock` default built on `time.monotonic` and `asyncio.sleep` (standard library only);
   - the frozen `ProviderRequest` dataclass, citing data-model.md `ProviderRequest.messages`, `.params`, `.user`. It is the only full-content carrier, passed to the executor without being read by routing logic.
 
   Depends on T010, T011.
-- [ ] T014 [P] Write `tests/unit/domain/test_registry.py`:
+- [X] T014 [P] Write `tests/unit/domain/test_registry.py`:
   - the registry is sorted regardless of input order;
   - an empty registry works (`available_count() == 0`);
   - `authorized_for` returns only models whose policies intersect the caller's, preserving the sorted order;
@@ -150,8 +150,8 @@ factory with the health endpoint. Every later milestone needs these.
 
 ### Settings and logging (Milestone 1)
 
-- [ ] T015 [P] Implement `Settings` in `src/intelliroute/infrastructure/config/settings.py` using pydantic-settings with prefix `INTELLIROUTE_` and `.env` support, citing data-model.md `Settings.models_file`, `.routing_file`, `.clients_file`, `.default_timeout_s`, `.retry_count`, `.retry_backoff_base_s`, `.total_deadline_s`, `.max_request_bytes`, `.max_messages`, `.max_images`, `.log_queue_capacity`, `.log_level`, `.host`, `.port`. Only the composition root (`api/app.py`) reads `Settings`. Depends on T004.
-- [ ] T016 [P] Implement structured logging in `src/intelliroute/infrastructure/logging.py` (research R14):
+- [X] T015 [P] Implement `Settings` in `src/intelliroute/infrastructure/config/settings.py` using pydantic-settings with prefix `INTELLIROUTE_` and `.env` support, citing data-model.md `Settings.models_file`, `.routing_file`, `.clients_file`, `.default_timeout_s`, `.retry_count`, `.retry_backoff_base_s`, `.total_deadline_s`, `.max_request_bytes`, `.max_messages`, `.max_images`, `.log_queue_capacity`, `.log_level`, `.host`, `.port`. Only the composition root (`api/app.py`) reads `Settings`. Depends on T004.
+- [X] T016 [P] Implement structured logging in `src/intelliroute/infrastructure/logging.py` (research R14):
   - a JSON-lines formatter (`timestamp`, `level`, `logger`, `event`, extra fields);
   - `request_id` and `client_id` context variables, plus a filter that stamps them on each record as it is created;
   - `configure_logging(level, queue_capacity) -> QueueListener`, which installs a single root handler: a small `QueueHandler` subclass over a **bounded** `queue.Queue(maxsize=queue_capacity)` (data-model.md `Settings.log_queue_capacity`, default 10,000). It returns a `logging.handlers.QueueListener` that owns the real console handler and does the writing on its own thread. Console and file writes never block the async request path;
@@ -161,14 +161,14 @@ factory with the health endpoint. Every later milestone needs these.
   - **safe shutdown**: `stop_logging(listener)` calls `QueueListener.stop()`, which flushes the queued records, and then reports any remaining drops.
 
   Standard library only (research R14). The caller starts and stops the listener (T027). Depends on T004.
-- [ ] T017 [P] Write `tests/unit/infrastructure/test_settings.py`:
+- [X] T017 [P] Write `tests/unit/infrastructure/test_settings.py`:
   - defaults: retry 2, backoff 0.5, deadline 60, body 1,048,576, messages 256, images 0, log queue 10,000;
   - `retry_count` outside 0–2 is rejected;
   - `default_timeout_s` ≤ 0, `total_deadline_s` ≤ 0, `retry_backoff_base_s` < 0, `max_request_bytes` ≤ 0, `max_messages` < 1, `max_images` < 0, and `log_queue_capacity` < 1 are rejected;
   - a missing `clients_file` raises.
 
   Depends on T015.
-- [ ] T018 [P] Write `tests/unit/infrastructure/test_logging.py`:
+- [X] T018 [P] Write `tests/unit/infrastructure/test_logging.py`:
   - each record is exactly one parseable JSON object;
   - `request_id` and `client_id` are present inside a context and absent outside it;
   - extra fields are serialized;
@@ -181,7 +181,7 @@ factory with the health endpoint. Every later milestone needs these.
 
 ### Model registry configuration (Milestone 2)
 
-- [ ] T019 [P] Create the test fixtures listed in plan.md §Project Structure:
+- [X] T019 [P] Create the test fixtures listed in plan.md §Project Structure:
   - `tests/fixtures/models.test.yaml`: at least 8 mock models across all classifications, capabilities, availability states, and 3 policies, including tie cases on priority and cost. It also has one mock model per `MockBehaviorKind` (data-model.md `MockBehavior.kind`), using these **standard ids**, which T024's `config/models.mock.yaml`, T062, and the quickstart also use:
 
     | Model id | Mock behavior |
@@ -205,7 +205,7 @@ factory with the health endpoint. Every later milestone needs these.
   - `tests/fixtures/clients.test.yaml`: one client per policy profile (including a `general` client), one client whose only policy is `text-only` (used for the S16 / unsupported-`vision` 422 case), one disabled client, and one client authorized for no model.
 
   Test keys are random strings of at least 22 characters (spec FR-002.5), documented in a comment in `tests/conftest.py`. They are **test-only credentials**: allowed only in `tests/conftest.py` and `tests/fixtures/clients.test.yaml`, valid only for test apps built from test fixtures, and never usable against a live deployment or real provider. Depends on T004.
-- [ ] T020 Write `tests/unit/infrastructure/test_config_schemas.py`, with **one failing test for each rejection rule** in contracts/configuration.md §1, §2, and §3:
+- [X] T020 Write `tests/unit/infrastructure/test_config_schemas.py`, with **one failing test for each rejection rule** in contracts/configuration.md §1, §2, and §3:
   - duplicate id, missing `chat`, unknown capability, provider, or classification, negative price, `context_window <= 0`, empty priorities or allowed_policies, undeclared policy;
   - `api_key_env` missing for openai, anthropic, or gemini; `api_base` missing for vllm, or containing userinfo or a query string; a `mock` block on a non-mock provider; `retry_after_s` on a mock behavior other than `rate_limited`; `mock` under `providers`; a bad `credentials` value; a required vllm model without `api_key_env`;
   - a literal `api_key` field; secret-looking values;
@@ -213,7 +213,7 @@ factory with the health endpoint. Every later milestone needs these.
   - clients: duplicate id or hash, bad hash format, unknown policy; a clients file `version` other than 1.
 
   Also assert that an empty `models: []` is valid and that error text names the file, entry index, id, and field path but never the offending value. Depends on T019.
-- [ ] T021 Implement the configuration schemas in `src/intelliroute/infrastructure/config/schemas.py` (Pydantic v2, `extra="forbid"`, `frozen=True`):
+- [X] T021 Implement the configuration schemas in `src/intelliroute/infrastructure/config/schemas.py` (Pydantic v2, `extra="forbid"`, `frozen=True`):
   - `ModelsFile`, citing data-model.md `ModelsFile.version`, `.policies`, `.providers`, `.models`;
   - `ProviderConfig` (`credentials: CredentialPolicy`);
   - `ModelConfig` and its sub-models, citing data-model.md `ModelConfig.id`, `.provider`, `.provider_model`, `.capabilities`, `.context_window`, `.pricing`, `.enabled`, `.priorities`, `.allowed_policies`, `.timeout_s`, `.api_key_env`, `.api_base`, `.mock` (with `MockBehavior.kind` restricted to the `MockBehaviorKind` values);
@@ -221,14 +221,14 @@ factory with the health endpoint. Every later milestone needs these.
   - `ClientsFile` and `ClientConfig`, citing data-model.md `ClientsFile.version` and `ClientConfig.client_id`, `.key_sha256`, `.enabled`, `.policies`.
 
   Implement the multi-field checks and the secret-pattern scan from data-model §3.2 and research R10. Makes T020 pass. Depends on T008, T020.
-- [ ] T022 Write `tests/unit/infrastructure/test_config_loader.py`:
+- [X] T022 Write `tests/unit/infrastructure/test_config_loader.py`:
   - the credential matrix from spec FR-010.4 and data-model §3.2: provider `required`/`optional`/undeclared/`mock` × variable set/unset/empty × model enabled/disabled, asserting either a startup failure that names the provider, model, and variable (never a value) or `availability_reason`;
   - client policies are checked against `ModelsFile.policies`;
   - registry order doesn't depend on YAML order;
   - one `config_loaded` event and one `model_unavailable` event per unavailable model, each without secret values.
 
   Depends on T019, T021.
-- [ ] T023 Implement `load_configuration(settings) -> LoadedConfig(registry, rules, clients)` in `src/intelliroute/infrastructure/config/loader.py`:
+- [X] T023 Implement `load_configuration(settings) -> LoadedConfig(registry, rules, clients)` in `src/intelliroute/infrastructure/config/loader.py`:
   - reads all three files with `yaml.safe_load` and validates them together; partial loading isn't allowed (FR-010.2);
   - checks cross-file policies;
   - maps to the domain objects (T009, T012), applying `Settings.default_timeout_s` when `ModelConfig.timeout_s` is null;
@@ -236,7 +236,7 @@ factory with the health endpoint. Every later milestone needs these.
   - raises `ConfigurationError` with a message that contains no values (FR-009.3).
 
   Makes T022 pass. Depends on T012, T015, T016, T021, T022.
-- [ ] T024 [P] Create the shipped configuration (contracts/configuration.md §1–3):
+- [X] T024 [P] Create the shipped configuration (contracts/configuration.md §1–3):
   - `config/models.yaml`: the real-provider example; OpenAI declared `credentials: required`, as quickstart S15 expects;
   - `config/models.mock.yaml`: mock models covering every classification, capability, policy, and mock behavior, using the standard mock ids from T019 (including `mock-general`, `mock-timeout`, and `mock-flaky`, which quickstart S7, S10, and S11 use). It declares the same `mock-text` model and `text-only` policy as T019. For quickstart S16:
     - a client with `policies: [text-only]` can reach only `mock-text`, which has no `vision`, so an image request returns 422 `unsupported_capability` naming `vision`;
@@ -248,22 +248,22 @@ factory with the health endpoint. Every later milestone needs these.
 
 ### App factory and health endpoint (Milestone 1)
 
-- [ ] T025 [P] Define the API schemas `HealthResponse` (data-model.md `HealthResponse.status`, `.models_total`, `.models_available`, `.version`) in `src/intelliroute/api/schemas/health.py`, and `ErrorResponse` in `src/intelliroute/api/schemas/errors.py`, citing data-model.md `ErrorResponse.message`, `.type`, `.code`, `.param`, `.request_id`. `ErrorResponse.code` is restricted to the values listed there and in spec FR-009.2, including `payload_too_large`; `type` follows the data-model rule. Depends on T004.
-- [ ] T026 [P] Implement pure-ASGI request middleware in `src/intelliroute/api/middleware.py` (research R20, R21):
+- [X] T025 [P] Define the API schemas `HealthResponse` (data-model.md `HealthResponse.status`, `.models_total`, `.models_available`, `.version`) in `src/intelliroute/api/schemas/health.py`, and `ErrorResponse` in `src/intelliroute/api/schemas/errors.py`, citing data-model.md `ErrorResponse.message`, `.type`, `.code`, `.param`, `.request_id`. `ErrorResponse.code` is restricted to the values listed there and in spec FR-009.2, including `payload_too_large`; `type` follows the data-model rule. Depends on T004.
+- [X] T026 [P] Implement pure-ASGI request middleware in `src/intelliroute/api/middleware.py` (research R20, R21):
   - **Request id**: generates it per data-model.md `RoutingRecord.request_id`, stores it in the logging context variable, and records `t0` from an injected `Clock`.
   - **Body-size limit**: enforces `max_request_bytes`, received as a plain int from the composition root (data-model.md `Settings.max_request_bytes`). It returns 413 `payload_too_large` at once when `Content-Length` is too large; otherwise it wraps `receive`, counts bytes, and aborts with 413 once the count passes the limit, never buffering more. It runs before body parsing and authentication, logs one `request_rejected` event (request id, reason, declared length; no client id, no body), and produces no routing record.
   - **Headers**: sets `X-IntelliRoute-Request-Id` on **every** response, including 401, 413, 4xx, and 500 (spec FR-007.5).
   - **Latency finalization**: when the app sends `http.response.start`, if `request.state` holds a record implementing a small `FinalizableRecord` protocol (`finalize(latency_ms) -> dict`; `RoutingRecord` implements it in T060), it calls `finalize(now − t0)`. After the response is passed on, it writes exactly one `routing_decision` event. The write isn't measured (spec SC-009, FR-007.5).
 
   Depends on T015, T016.
-- [ ] T027 Implement `create_app(settings: Settings | None = None)` in `src/intelliroute/api/app.py` as the composition root:
+- [X] T027 Implement `create_app(settings: Settings | None = None)` in `src/intelliroute/api/app.py` as the composition root:
   - a lifespan that calls `configure_logging(level, queue_capacity=Settings.log_queue_capacity)`, starts the returned `QueueListener` (and stops it safely with `stop_logging` on shutdown, flushing queued records and reporting drops), then calls `load_configuration`, letting `ConfigurationError` stop startup;
   - stores the registry, rules, and clients on `app.state`;
   - registers the middleware with plain values (`max_request_bytes`, a system `Clock`).
 
   Also create `src/intelliroute/main.py` (`app = create_app()`). `Settings` is read here and nowhere else in `src/`. Depends on T023, T026.
-- [ ] T028 Implement `GET /health` (unauthenticated, spec FR-001.4) in `src/intelliroute/api/routes/health.py`: `ok`, or `degraded` when `available_count() == 0`; counts only, never model ids. Register it in `api/app.py`. Depends on T025, T027.
-- [ ] T029 Add the shared test infrastructure:
+- [X] T028 Implement `GET /health` (unauthenticated, spec FR-001.4) in `src/intelliroute/api/routes/health.py`: `ok`, or `degraded` when `available_count() == 0`; counts only, never model ids. Register it in `api/app.py`. Depends on T025, T027.
+- [X] T029 Add the shared test infrastructure:
   - an `app_factory` fixture in `tests/conftest.py`. It builds the app from fixture paths and optional settings overrides (for example `max_images=1`, or short timeouts), and enters `app.router.lifespan_context(app)`. An `httpx.AsyncClient(transport=ASGITransport(app))` client fixture uses it;
   - a log-capture fixture;
   - the shared redaction helper `tests/support/assertions.py`: `assert_no_sensitive_output(texts, markers)`, which fails if any prompt marker, `user` marker, API key, or key hash appears in captured logs, records, headers, or response bodies. T055, T062, and T071 reuse it instead of repeating these checks (analysis finding D1).
