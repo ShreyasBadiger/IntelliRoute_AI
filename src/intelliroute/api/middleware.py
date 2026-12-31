@@ -5,6 +5,8 @@ For every HTTP request it:
 - generates the request id, puts it in the logging context and on every response;
 - enforces the body-size limit before parsing and authentication (413 `payload_too_large`);
 - when the response starts, finalizes the latency of the routing record left on the request state;
+- turns any unexpected exception into a sanitized 500 `internal_error` (or, once the response has
+  started, just logs it), with exactly one record for authenticated requests;
 - after the response has been passed on, writes exactly one `routing_decision` event.
 """
 
@@ -17,7 +19,10 @@ from collections.abc import Awaitable, Callable, MutableMapping
 from typing import Any, Protocol, runtime_checkable
 
 from intelliroute.api.schemas.errors import ErrorResponse
+from intelliroute.application.records import RoutingRecord
+from intelliroute.domain.models import ClientContext
 from intelliroute.domain.ports import Clock
+from intelliroute.domain.types import ExecutionStatus
 from intelliroute.infrastructure.logging import client_id_var, log_event, request_id_var
 
 Scope = MutableMapping[str, Any]
@@ -30,6 +35,8 @@ REQUEST_ID_HEADER = b"x-intelliroute-request-id"
 STATE_REQUEST_ID = "request_id"
 STATE_T0 = "request_t0"
 STATE_ROUTING_RECORD = "routing_record"
+STATE_CLIENT = "client"
+STATE_REQUESTED_MODEL = "requested_model"
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -143,6 +150,34 @@ class RequestContextMiddleware:
             if not response_started:
                 await self._send_payload_too_large(send, request_id)
             return
+        except Exception as exc:
+            # Unexpected errors end here, inside the request context (research R20, finding H1):
+            # only the exception class is logged, never its message or traceback.
+            log_event(
+                logger,
+                "request_failed",
+                logging.ERROR,
+                error_class=type(exc).__name__,
+                response_started=response_started,
+            )
+            if not response_started:
+                client = state.get(STATE_CLIENT)
+                if isinstance(client, ClientContext):
+                    state[STATE_ROUTING_RECORD] = RoutingRecord.minimal(
+                        request_id,
+                        client.client_id,
+                        ExecutionStatus.INTERNAL_ERROR,
+                        str(state.get(STATE_REQUESTED_MODEL, "")),
+                    )
+                else:
+                    state.pop(STATE_ROUTING_RECORD, None)
+                await self._send_error(
+                    send_with_context,
+                    500,
+                    ErrorResponse.build(
+                        "internal_error", "An internal error occurred.", request_id
+                    ),
+                )
 
         if log_fields is not None:
             log_event(logger, "routing_decision", **log_fields)
@@ -158,21 +193,23 @@ class RequestContextMiddleware:
             max_request_bytes=self.max_request_bytes,
         )
 
-    @staticmethod
-    async def _send_payload_too_large(send: Send, request_id: str) -> None:
-        body = (
-            ErrorResponse.build(
-                "payload_too_large",
-                "Request body exceeds the maximum allowed size.",
-                request_id,
-            )
-            .model_dump_json()
-            .encode("utf-8")
+    @classmethod
+    async def _send_payload_too_large(cls, send: Send, request_id: str) -> None:
+        envelope = ErrorResponse.build(
+            "payload_too_large",
+            "Request body exceeds the maximum allowed size.",
+            request_id,
         )
+        await cls._send_error(send, 413, envelope)
+
+    @staticmethod
+    async def _send_error(send: Send, status: int, envelope: ErrorResponse) -> None:
+        body = envelope.model_dump_json().encode("utf-8")
+        request_id = envelope.error.request_id
         await send(
             {
                 "type": "http.response.start",
-                "status": 413,
+                "status": status,
                 "headers": [
                     (b"content-type", b"application/json"),
                     (b"content-length", str(len(body)).encode("ascii")),

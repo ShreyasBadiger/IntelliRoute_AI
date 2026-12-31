@@ -9,9 +9,13 @@ from intelliroute.domain.explanation import build_reason
 from intelliroute.domain.models import ClientContext, RoutingRules
 from intelliroute.domain.ranking import rank
 from intelliroute.domain.registry import ModelRegistry
-from intelliroute.domain.routing_types import RoutingDecision, RoutingRequest
+from intelliroute.domain.routing_types import (
+    ClassificationResult,
+    RoutingDecision,
+    RoutingRequest,
+)
 from intelliroute.domain.tokens import TokenEstimator, reserved_output_tokens
-from intelliroute.domain.types import DecidingFactor
+from intelliroute.domain.types import Capability, DecidingFactor
 
 
 class RoutingEngine:
@@ -21,14 +25,21 @@ class RoutingEngine:
         self._registry = registry
         self._classifier = RuleBasedClassifier(estimator)
 
+    def analyze(
+        self, request: RoutingRequest, rules: RoutingRules
+    ) -> tuple[ClassificationResult, frozenset[Capability]]:
+        """Classification and required capabilities (steps a–b); never raises a routing error."""
+        classification = self._classifier.classify(request, rules)
+        required = resolve_required_capabilities(
+            classification.classification, request, classification.estimated_input_tokens, rules
+        )
+        return classification, required
+
     def route(
         self, request: RoutingRequest, client: ClientContext, rules: RoutingRules
     ) -> RoutingDecision:
-        classification = self._classifier.classify(request, rules)
+        classification, required = self.analyze(request, rules)
         tokens = classification.estimated_input_tokens
-        required = resolve_required_capabilities(
-            classification.classification, request, tokens, rules
-        )
         evaluation = evaluate_candidates(
             self._registry,
             client,

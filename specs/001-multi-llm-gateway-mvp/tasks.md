@@ -550,14 +550,14 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
 
 ### User Story 2 — API key authentication
 
-- [ ] T054 [P] [US2] Write `tests/unit/infrastructure/test_key_store.py`:
+- [X] T054 [P] [US2] Write `tests/unit/infrastructure/test_key_store.py`:
   - a matching key → `ClientContext`;
   - an unknown key → `None`;
   - a disabled client → `None`;
   - a presented key shorter than 22 characters → `None` without any hash lookup (verified with a spy; spec FR-002.5);
   - `hmac.compare_digest` is evaluated against **all** configured hashes (verified with a spy);
   - the plaintext key is never stored.
-- [ ] T055 [P] [US2] Write `tests/integration/test_auth.py`:
+- [X] T055 [P] [US2] Write `tests/integration/test_auth.py`:
   - US2 scenarios 1–6;
   - missing, unknown, disabled, and too-short keys return **identical** 401 bodies apart from `request_id` (spec FR-002.2), with `code` `invalid_api_key`;
   - **authentication before JSON parsing** (research R21, analysis finding I7):
@@ -571,8 +571,8 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   - a spy executor is never called on a 401;
   - the `auth_rejected` log event contains no key, hash, or prompt text, checked with the shared `tests/support/assertions.py` helper;
   - no `routing_decision` event is emitted.
-- [ ] T056 [US2] Implement `ApiKeyStore.authenticate(raw_key) -> ClientContext | None` in `src/intelliroute/infrastructure/security/key_store.py` (research R9), using data-model.md §2.3 `ApiClient.key_sha256` (32-byte SHA-256 digest, unique across clients, compared in constant time and never logged), `ApiClient.enabled` (disabled clients are rejected with the same 401), `ApiClient.policies`, and `ApiClient.client_id` (returned in `ClientContext` as the tenant identifier). Keys shorter than 22 characters are rejected before hashing. Makes T054 pass. Depends on T009, T023.
-- [ ] T057 [US2] Implement the `require_client` dependency in `src/intelliroute/api/dependencies.py`, as an **`async def`** (Phase 6 readiness finding M3). FastAPI runs plain `def` dependencies in a worker thread with a copy of the context variables, so the `client_id` it sets would be lost:
+- [X] T056 [US2] Implement `ApiKeyStore.authenticate(raw_key) -> ClientContext | None` in `src/intelliroute/infrastructure/security/key_store.py` (research R9), using data-model.md §2.3 `ApiClient.key_sha256` (32-byte SHA-256 digest, unique across clients, compared in constant time and never logged), `ApiClient.enabled` (disabled clients are rejected with the same 401), `ApiClient.policies`, and `ApiClient.client_id` (returned in `ClientContext` as the tenant identifier). Keys shorter than 22 characters are rejected before hashing. Makes T054 pass. Depends on T009, T023.
+- [X] T057 [US2] Implement the `require_client` dependency in `src/intelliroute/api/dependencies.py`, as an **`async def`** (Phase 6 readiness finding M3). FastAPI runs plain `def` dependencies in a worker thread with a copy of the context variables, so the `client_id` it sets would be lost:
   - `Authorization` parsing per spec FR-002.1 (finding L3): the scheme `Bearer` in any letter case, exactly one space, then a non-empty key with no whitespace. Anything else is treated as a missing key;
   - on success, store the `ClientContext` on `request.state` and set the logging `client_id` context variable (the tenant identifier; approved deviation D-4). It then stays set for the rest of the request and is reset by the middleware (T026);
   - on failure, log `auth_rejected` and raise the 401 handled in T063.
@@ -581,7 +581,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
 
 ### User Story 1 — Chat completion and model list
 
-- [ ] T058 [P] [US1] Define the chat API schemas in `src/intelliroute/api/schemas/chat.py` (data-model §4):
+- [X] T058 [P] [US1] Define the chat API schemas in `src/intelliroute/api/schemas/chat.py` (data-model §4):
   - `ChatCompletionRequest`, implementing the field rules for data-model.md `ChatCompletionRequest.model`, `ChatCompletionRequest.messages`, `ChatCompletionRequest.stream`, `ChatCompletionRequest.temperature`, `ChatCompletionRequest.top_p`, `ChatCompletionRequest.n`, `ChatCompletionRequest.max_tokens`, `ChatCompletionRequest.max_completion_tokens`, `ChatCompletionRequest.response_format`, `ChatCompletionRequest.tools`, and `ChatCompletionRequest.user`, plus the rest of the supported parameter set in spec FR-001.6. Unknown fields are ignored and never forwarded. The configurable message and image limits are **not** schema bounds; the mapper checks them in T064;
   - `ChatMessage`, citing data-model.md `ChatMessage.role` and `ChatMessage.content`;
   - `ContentPart`;
@@ -589,8 +589,8 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   - `RoutingMetadata`, citing data-model.md `RoutingMetadata` fields, with `latency_ms` documented as provisional.
 
   Depends on T008.
-- [ ] T059 [P] [US1] Write `tests/unit/api/test_chat_schemas.py`. Cover one accepted and one rejected case for each field rule cited in T058 (`model`, `messages`, `stream`, `temperature`, `top_p`, `n`, `max_tokens`, `max_completion_tokens`, `response_format`, `tools`, `user`), with `param` reported as the field path. Also check that unknown fields are dropped, that the content-part and tool-call shapes are accepted, and that no validation error text contains the submitted value (spec FR-009.5). Depends on T058.
-- [ ] T060 [US1] Implement `RoutingRecord` in `src/intelliroute/application/records.py`, citing data-model.md `RoutingRecord.request_id`, `.client_id`, `.requested_model`, `.classification`, `.matched_rules`, `.required_capabilities`, `.selected_model`, `.provider`, `.deciding_factor`, `.routing_reason`, `.excluded_counts`, `.policy_restricted_count`, `.attempts`, `.provider_execution_status`, `.provider_status_code`, `.latency_ms`, `.provider_latency_ms`, `.overhead_ms`, `.usage`, `.estimated_cost_usd`, `.status`. It provides:
+- [X] T059 [P] [US1] Write `tests/unit/api/test_chat_schemas.py`. Cover one accepted and one rejected case for each field rule cited in T058 (`model`, `messages`, `stream`, `temperature`, `top_p`, `n`, `max_tokens`, `max_completion_tokens`, `response_format`, `tools`, `user`), with `param` reported as the field path. Also check that unknown fields are dropped, that the content-part and tool-call shapes are accepted, and that no validation error text contains the submitted value (spec FR-009.5). Depends on T058.
+- [X] T060 [US1] Implement `RoutingRecord` in `src/intelliroute/application/records.py`, citing data-model.md `RoutingRecord.request_id`, `.client_id`, `.requested_model`, `.classification`, `.matched_rules`, `.required_capabilities`, `.selected_model`, `.provider`, `.deciding_factor`, `.routing_reason`, `.excluded_counts`, `.policy_restricted_count`, `.attempts`, `.provider_execution_status`, `.provider_status_code`, `.latency_ms`, `.provider_latency_ms`, `.overhead_ms`, `.usage`, `.estimated_cost_usd`, `.status`. It provides:
   - `minimal(request_id, client_id, status, requested_model="")`, for authenticated requests that fail before the service runs;
   - `finalize(latency_ms) -> dict`, which sets `latency_ms` and `overhead_ms = latency_ms − provider_latency_ms` and returns `to_log_dict()`. It implements the `FinalizableRecord` protocol used by the middleware (T026);
   - `to_log_dict()`: the operator view, allowlisted fields only, JSON-serializable;
@@ -607,14 +607,14 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   - a lossless round trip of `to_log_dict()` through `json.dumps`/`json.loads` (spec NFR-014, check 1).
 
   Depends on T010.
-- [ ] T061 [US1] Implement `ChatCompletionService.complete(routing_request: RoutingRequest, provider_request: ProviderRequest, client: ClientContext, request_id: str, deadline: float) -> ChatOutcome` in `src/intelliroute/application/chat_service.py`, and `ChatOutcome` / `ChatFailed` in `src/intelliroute/application/outcomes.py`, citing data-model.md §2.13 `ChatOutcome.result`, `.record`, `.selected` and `ChatFailed.status`, `.record`, `.cause` (Phase 6 readiness finding M2). It receives **only domain objects and plain values**; it never sees or imports API schemas (`intelliroute.api`), `Settings`, or any infrastructure module (analysis finding I2):
+- [X] T061 [US1] Implement `ChatCompletionService.complete(routing_request: RoutingRequest, provider_request: ProviderRequest, client: ClientContext, request_id: str, deadline: float) -> ChatOutcome` in `src/intelliroute/application/chat_service.py`, and `ChatOutcome` / `ChatFailed` in `src/intelliroute/application/outcomes.py`, citing data-model.md §2.13 `ChatOutcome.result`, `.record`, `.selected` and `ChatFailed.status`, `.record`, `.cause` (Phase 6 readiness finding M2). It receives **only domain objects and plain values**; it never sees or imports API schemas (`intelliroute.api`), `Settings`, or any infrastructure module (analysis finding I2):
   - call `RoutingEngine.route(routing_request, client, rules)`. A `RoutingError` becomes `ChatFailed(status, record, cause=the error)`, with the record holding what is known so far (classification, required capabilities and excluded counts when available, `attempts = 0`, `not_executed`);
   - run `RetryPolicy.run(lambda timeout_s: executor.execute(selected, provider_request, timeout_s), deadline, attempt_timeout_s=selected.timeout_s)`. The closure passes the **same** `provider_request` object to every attempt, and the service never creates or reuses another one for the request (the lifecycle contract in research R11). A failed `ExecutionOutcome` becomes `ChatFailed(outcome.status, record, cause=outcome.error)`;
   - compute the usage-based cost (T060) and assemble the `RoutingRecord` (status, decision, attempts, provider execution status and code, provider phase duration as `provider_latency_ms`);
   - **return** `ChatOutcome(result, record, selected)` on success. The service **never emits** the `routing_decision` event; the middleware finalizes and emits it after the response is prepared (T026, research R20). Unexpected exceptions aren't wrapped; they reach the middleware (research R20).
 
   Add `tests/unit/application/test_chat_service.py`, using a fake executor. It asserts that a record is returned in `ChatOutcome` or carried by `ChatFailed` on every path, with the correct `status` and `cause` type for each data-model §2.13 row, that nothing is logged as `routing_decision`, that `ProviderRequest.user` reaches the executor but not the record, and that `RetryPolicy.run` receives the selected model's `timeout_s` as `attempt_timeout_s` and the absolute `deadline` unchanged. Depends on T044, T052, T053, T060.
-- [ ] T062 [P] [US5] Write `tests/integration/test_errors.py`. Cover every row of spec FR-009.2, through HTTP:
+- [X] T062 [P] [US5] Write `tests/integration/test_errors.py`. Cover every row of spec FR-009.2, through HTTP:
   - an app built from `models.empty.yaml` → 503 `no_available_models`;
   - an all-unavailable registry (optional credentials unset) → 503 `no_available_models`;
   - an unknown model and a restricted model → byte-identical 404 `model_not_found` bodies apart from `request_id`;
@@ -638,7 +638,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   - an injected unexpected exception (raised inside the route after authentication) → 500 `internal_error` with no traceback or exception message in the body, the `x-intelliroute-request-id` header present, exactly one `routing_decision` with status `internal_error`, and a `request_failed` log event that carries only `error_class` (research R20; Phase 6 readiness finding H1). The same exception before authentication → 500 with no record. An oversized streamed body still gives 413, not 500.
 
   In every case, assert the OpenAI error envelope and `request_id`. Check with the shared helper (`tests/support/assertions.py`) that no prompt marker or `user` marker appears in any body (SC-007, spec FR-001.9). Depends on T029.
-- [ ] T063 [US5] Implement the exception handlers in `src/intelliroute/api/errors.py`:
+- [X] T063 [US5] Implement the exception handlers in `src/intelliroute/api/errors.py`:
   - map each domain or application error to `ErrorResponse` with the HTTP status, `type`, and `code` from spec FR-009.2. `ChatFailed` (T061) is mapped **by cause type first** using the data-model.md §2.13 table (`NoAuthorizedModelsError` → 403 and `NoEligibleModelError` → 503, both `no_eligible_model`; provider failures → 504 or 502 from `ChatFailed.status`). Its `record` goes on `request.state`;
   - `UnsupportedCapabilityError` → 422 `unsupported_capability`, using the existing message template (`No authorized model supports required capabilities: <sorted list>`, as in the OpenAPI example) for **both** automatic and explicit requests (analysis finding L2). For an explicit request the named model is the only candidate considered (research R8), so the wording stays accurate and reveals no other model. No mode-specific message or new error class is introduced;
   - validation errors → 400 `invalid_request`. That covers the `pydantic.ValidationError` raised by `ChatCompletionRequest.model_validate_json` in the chat route (with `param` set to the dotted field path, or null for malformed JSON) and any FastAPI `RequestValidationError` (replacing FastAPI's default 422). Messages are built from the field path and error type only; Pydantic's `input` and `ctx` values are never included, so no submitted value is echoed (research R22);
@@ -659,7 +659,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   - attach `X-IntelliRoute-*` headers from the record when present.
 
   Register the handlers in `api/app.py`. The 413 response is produced by the middleware (T026). Depends on T011, T025, T027, T060, T061 (`ChatFailed`).
-- [ ] T064 [US1] Implement API-to-domain mapping and `POST /v1/chat/completions` (analysis finding I2; research R3, R21):
+- [X] T064 [US1] Implement API-to-domain mapping and `POST /v1/chat/completions` (analysis finding I2; research R3, R21):
   - `src/intelliroute/api/mappers.py`:
     - `to_domain(request: ChatCompletionRequest, limits: RequestLimits) -> tuple[RoutingRequest, ProviderRequest]`. It enforces `max_messages` and `max_images`, raising a limit error mapped to 400 with `param`. It builds `RoutingRequest` (data-model §2.5; only user-message text as content) and `ProviderRequest` (data-model.md `ProviderRequest.messages`, `.params`, `.user`). It creates **one new `ProviderRequest` per HTTP request** (research R11 lifecycle contract). It gets `text_part_chars`, `user_texts`, `message_count`, `turn_count`, and `image_count` **only** from the shared `domain/tokens.py::count_message_parts` (T050; analysis finding L1), with no counting loop of its own;
     - `RequestLimits` holds plain ints from the composition root. This module is the only place where API schemas become domain objects.
@@ -702,7 +702,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
     - for a sample of evaluation-dataset entries, `to_domain(...)` produces the same `RoutingRequest` as the shared test helper `tests/support/eval_dataset.routing_request`, so the helper used by T040 and T045 stays faithful to the real mapper (both use `count_message_parts`, so this checks the remaining field mapping).
 
   Depends on T013, T050 (`count_message_parts`), T057, T058, T061, T063.
-- [ ] T065 [P] [US1] Write `tests/integration/test_chat_completions.py`:
+- [X] T065 [P] [US1] Write `tests/integration/test_chat_completions.py`:
   - US1 scenarios 1–4 (scenarios 5 and 6 are covered by T029 and T070);
   - quickstart S3–S7 (simple, structured, complex, determinism over 20 calls, explicit model);
   - US3 scenarios end to end through HTTP (classification and selection visible in `intelliroute`);
@@ -710,16 +710,16 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   - an unknown extra request field is ignored and not forwarded (spy executor).
 
   Depends on T064.
-- [ ] T066 [P] [US1] Write `tests/contract/test_openapi_contract.py`. Load `specs/001-multi-llm-gateway-mvp/contracts/openapi.yaml` with PyYAML and assert that real responses from the chat, error, model-list, and health endpoints contain every `required` field with the declared enum values and nullability. Also check the reserved gateway namespace (spec FR-007.3):
+- [X] T066 [P] [US1] Write `tests/contract/test_openapi_contract.py`. Load `specs/001-multi-llm-gateway-mvp/contracts/openapi.yaml` with PyYAML and assert that real responses from the chat, error, model-list, and health endpoints contain every `required` field with the declared enum values and nullability. Also check the reserved gateway namespace (spec FR-007.3):
   - successful chat and model-list responses carry no top-level or per-entry field outside the contract's schema except `intelliroute`;
   - every non-standard response header starts with `X-IntelliRoute-`;
   - a request carrying a top-level `intelliroute` field is accepted, but the field isn't forwarded to the executor, and the response's `intelliroute` object contains only gateway-generated metadata.
 
   No new dependency. Depends on T064.
-- [ ] T067 [P] [US1] Write `tests/contract/test_openai_sdk_compat.py` (SC-001a). Create an `openai.AsyncOpenAI(base_url="http://testserver/v1", api_key=<test key>, max_retries=0, http_client=httpx.AsyncClient(transport=ASGITransport(app)))` and run `chat.completions.create(model="auto", ...)` and `models.list()`. `max_retries=0` (Phase 6 readiness finding L2) stops the SDK from retrying 429 and 5xx responses, so each error check sends exactly one request and emits one `routing_decision`. Each documented error status must raise the SDK's standard exception class: `AuthenticationError` 401, `BadRequestError` 400, `NotFoundError` 404, `UnprocessableEntityError` 422, `PermissionDeniedError` 403, the generic `APIStatusError` for 413, and `InternalServerError` for 5xx. The traffic stays in-process. Depends on T064.
-- [ ] T068 [P] [US1] Define `ModelList` and `ModelInfo` in `src/intelliroute/api/schemas/models.py`, citing data-model.md `ModelInfo` fields, including (A1) `billing`; never `provider_model`, `api_key_env`, or `api_base`. Depends on T008, T084.
-- [ ] T069 [US1] Implement `GET /v1/models` (authenticated, spec FR-001.5) in `src/intelliroute/api/routes/models.py`, using `registry.authorized_for(client.policies)`. Register it in `api/app.py`. Depends on T057, T063 (the 401 error envelope), and T068.
-- [ ] T070 [P] [US1] Write `tests/integration/test_models_endpoint.py`:
+- [X] T067 [P] [US1] Write `tests/contract/test_openai_sdk_compat.py` (SC-001a). Create an `openai.AsyncOpenAI(base_url="http://testserver/v1", api_key=<test key>, max_retries=0, http_client=httpx.AsyncClient(transport=ASGITransport(app)))` and run `chat.completions.create(model="auto", ...)` and `models.list()`. `max_retries=0` (Phase 6 readiness finding L2) stops the SDK from retrying 429 and 5xx responses, so each error check sends exactly one request and emits one `routing_decision`. Each documented error status must raise the SDK's standard exception class: `AuthenticationError` 401, `BadRequestError` 400, `NotFoundError` 404, `UnprocessableEntityError` 422, `PermissionDeniedError` 403, the generic `APIStatusError` for 413, and `InternalServerError` for 5xx. The traffic stays in-process. Depends on T064.
+- [X] T068 [P] [US1] Define `ModelList` and `ModelInfo` in `src/intelliroute/api/schemas/models.py`, citing data-model.md `ModelInfo` fields, including (A1) `billing`; never `provider_model`, `api_key_env`, or `api_base`. Depends on T008, T084.
+- [X] T069 [US1] Implement `GET /v1/models` (authenticated, spec FR-001.5) in `src/intelliroute/api/routes/models.py`, using `registry.authorized_for(client.policies)`. Register it in `api/app.py`. Depends on T057, T063 (the 401 error envelope), and T068.
+- [X] T070 [P] [US1] Write `tests/integration/test_models_endpoint.py`:
   - only authorized models are listed, and the restricted count isn't exposed;
   - `client-unassigned` (policies that match no model; spec FR-010.7) gets 200 with an empty `data` list;
   - entries include availability, priorities, and (A1) `billing`;
@@ -730,7 +730,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
 
 ### User Story 6 — Routing metadata
 
-- [ ] T071 [P] [US6] Write `tests/integration/test_routing_metadata.py`:
+- [X] T071 [P] [US6] Write `tests/integration/test_routing_metadata.py`:
   - **exactly one** `routing_decision` event per authenticated request, emitted by the middleware after the response is prepared, for success and for every FR-009.2 failure path. That includes 400 validation and limit failures, which carry a minimal record, and an unexpected 500, which carries the middleware's `internal_error` record (research R20);
   - a valid key with a malformed JSON body → exactly one `routing_decision` event with status `invalid_request`, the `client_id`, an empty `requested_model`, and `provider_execution_status` `not_executed`. A missing or invalid key with a malformed body → no `routing_decision` event, only `auth_rejected` (research R21);
   - a 413 produces no `routing_decision` event, only a `request_rejected` event;
@@ -746,7 +746,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
 
 ### User Story 4 — Configuration lifecycle
 
-- [ ] T072 [P] [US4] Write `tests/integration/test_configuration_lifecycle.py`. Cover US4 scenarios 1–7 by building the app from temporary YAML files:
+- [X] T072 [P] [US4] Write `tests/integration/test_configuration_lifecycle.py`. Cover US4 scenarios 1–7 by building the app from temporary YAML files:
   - adding a model or swapping priorities changes routing after the app is rebuilt, with no code change (SC-008);
   - `enabled: false` removes the model from selection;
   - each invalid-config class makes lifespan startup fail with a message that names the entry and field;
@@ -766,7 +766,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
 
 ### Amendment A1 — free-tier providers, mocked end to end
 
-- [ ] T086 [P] [US4] Write `tests/integration/test_free_tier_providers.py` (spec US4 scenarios 8–10, FR-003.3, FR-006.4, FR-010.5; research R24). Use `app_factory` with `models.test.yaml` and `litellm.acompletion` patched to a recording stub, so there is no network access. Every Groq and OpenRouter request is sent **as `client-free-dev`**, using its test-only key from `tests/conftest.py`:
+- [X] T086 [P] [US4] Write `tests/integration/test_free_tier_providers.py` (spec US4 scenarios 8–10, FR-003.3, FR-006.4, FR-010.5; research R24). Use `app_factory` with `models.test.yaml` and `litellm.acompletion` patched to a recording stub, so there is no network access. Every Groq and OpenRouter request is sent **as `client-free-dev`**, using its test-only key from `tests/conftest.py`:
   - **client scope**: `client-free-dev` holds only the `free-dev` policy, `free-dev` is listed in `free_only_policies`, and `/v1/models` for this client lists exactly `mock-free`, `test-groq-free`, and `test-openrouter-free`, all `billing: free`, and no paid model;
   - with dummy `GROQ_API_KEY` and `OPENROUTER_API_KEY` values (set with monkeypatch), explicit requests as `client-free-dev` for `test-groq-free` and `test-openrouter-free` return 200. The stub sees the prefixed `provider_model` and the matching key, and `intelliroute.provider` is `groq` or `openrouter`;
   - the stub raising a rate-limit error with `Retry-After` is retried on the **same** model (then succeeds, or ends in 502 `provider_error`); an authentication error (401) and a 402 are not retried (`attempts == 1`, 502);
