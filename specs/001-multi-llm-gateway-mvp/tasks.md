@@ -133,14 +133,14 @@ factory with the health endpoint. Every later milestone needs these.
 
   Use `Decimal` for prices. Mapping fields are frozen (for example with `types.MappingProxyType`). Depends on T008. *(A1: `ModelDefinition.billing` is added by T084.)*
 - [X] T010 [P] Define frozen dataclasses for the per-request entities in `src/intelliroute/domain/routing_types.py`:
-  - `RoutingRequest`, citing data-model.md `RoutingRequest.requested_model`, `.user_texts`, `.all_text_chars`, `.message_count`, `.turn_count`, `.image_count`, `.has_tools`, `.structured_output_requested`, `.max_output_tokens`;
+  - `RoutingRequest`, citing data-model.md `RoutingRequest.requested_model`, `.user_texts`, `.text_part_chars`, `.message_count`, `.turn_count`, `.image_count`, `.has_tools`, `.structured_output_requested`, `.max_output_tokens`;
   - `ClassificationResult` (`.classification`, `.matched_rules`, `.estimated_input_tokens`);
   - `CandidateEvaluation` (`.model_id`, `.eligible`, `.exclusion`, `.priority`, `.estimated_cost_usd`);
   - `RoutingDecision` (`.classification`, `.required_capabilities`, `.mode`, `.selected`, `.deciding_factor`, `.candidates`, `.considered_count`, `.excluded_counts`, `.policy_restricted_count`, `.reason`);
   - `ExecutionResult` (`.message`, `.finish_reason`, `.usage`, `.attempt_latency_ms`, `.provider_response_id`);
   - `TokenUsage` and `AssistantMessage`.
 
-  Depends on T008, T009.
+  Depends on T008, T009. *(Phase 3 owner-approved resolution: `RoutingRequest.all_text_chars` is replaced by `RoutingRequest.text_part_chars` (data-model.md §2.5), with `all_text_chars` kept as a derived property, so T033 can apply FR-005.7 per text part.)*
 - [X] T011 [P] Define the domain errors in `src/intelliroute/domain/errors.py`: `NoAvailableModelsError`, `ModelNotFoundError`, `NoAuthorizedModelsError`, `UnsupportedCapabilityError(unsatisfied)`, `NoEligibleModelError(excluded_counts)` (data-model §2.8 error table), and `ProviderError`, citing data-model.md `ProviderError.category`, `.status_code`, `.error_class`, `.retry_after_s`. Error messages must never carry provider text or model ids other than the one requested. Depends on T008.
 - [X] T012 Implement `ModelRegistry` in `src/intelliroute/domain/registry.py`, citing data-model.md `ModelRegistry.models` and `ModelRegistry.policies`. Methods: `get(model_id)`, `available_count()`, `authorized_for(policies)`. Sort the models by `model_id` when the registry is built, and allow an empty registry. Depends on T009.
 - [X] T013 [P] Define the ports in `src/intelliroute/domain/ports.py`:
@@ -333,27 +333,27 @@ FR-004, FR-005.1, FR-005.7).
 
 ### Tests for Milestone 3 (write first, confirm they fail)
 
-- [ ] T030 [P] [US3] Write `tests/unit/domain/test_tokens.py`: ⌈chars/4⌉ per text part, plus 4 per message, plus 85 per image (spec FR-005.7); reserved output precedence `max_completion_tokens` → `max_tokens` → `RoutingRules.default_output_reserve_tokens`; results are deterministic.
-- [ ] T031 [P] [US3] Write `tests/unit/domain/test_classification.py`:
+- [X] T030 [P] [US3] Write `tests/unit/domain/test_tokens.py`: ⌈chars/4⌉ per text part (from data-model.md `RoutingRequest.text_part_chars`), plus 4 per message, plus 85 per image (spec FR-005.7); reserved output precedence `max_completion_tokens` → `max_tokens` → `RoutingRules.default_output_reserve_tokens`; results are deterministic.
+- [X] T031 [P] [US3] Write `tests/unit/domain/test_classification.py`:
   - each rule in spec FR-004.5 individually;
   - thresholds at exactly, one below, and one above each default (300 and 2,000 tokens; 3 and 8 turns);
   - **ambiguous requests**: every pair of mixed signals resolves by the FR-004.4 precedence, and `matched_rules` lists every rule that fired;
   - keywords in `system`, `developer`, `assistant`, and `tool` messages are ignored (US3 scenario 5);
   - case-insensitive, whole-word matching ("Analyze" matches; "psychoanalyzed" doesn't);
   - tools or images alone give *moderate*; no signals give *simple*.
-- [ ] T032 [P] [US3] Write `tests/unit/domain/test_capabilities.py`: `chat` is always required; the classification mapping comes from `RoutingRules.classification_capabilities`; tools → `tool_calling`; images → `vision`; ≥ `RoutingRules.long_context_min_tokens` → `long_context`; combinations; the result is a frozenset.
+- [X] T032 [P] [US3] Write `tests/unit/domain/test_capabilities.py`: `chat` is always required; the classification mapping comes from `RoutingRules.classification_capabilities`; tools → `tool_calling`; images → `vision`; ≥ `RoutingRules.long_context_min_tokens` → `long_context`; combinations; the result is a frozenset.
 
 ### Implementation for Milestone 3
 
-- [ ] T033 [P] [US3] Implement the `TokenEstimator` protocol, `HeuristicTokenEstimator`, and `reserved_output_tokens(request, rules)` in `src/intelliroute/domain/tokens.py` (research R4, spec FR-005.7). Makes T030 pass.
-- [ ] T034 [US3] Implement `RuleBasedClassifier.classify(request: RoutingRequest, rules: RoutingRules) -> ClassificationResult` in `src/intelliroute/domain/classification.py`:
+- [X] T033 [P] [US3] Implement the `TokenEstimator` protocol, `HeuristicTokenEstimator`, and `reserved_output_tokens(request, rules)` in `src/intelliroute/domain/tokens.py` (research R4, spec FR-005.7). Makes T030 pass.
+- [X] T034 [US3] Implement `RuleBasedClassifier.classify(request: RoutingRequest, rules: RoutingRules) -> ClassificationResult` in `src/intelliroute/domain/classification.py`:
   - uses only the inputs in spec FR-004.2;
   - applies the rules from FR-004.5 and the precedence from FR-004.4;
   - matches keywords from `RoutingRules.reasoning_keywords` and `RoutingRules.extraction_keywords` against `RoutingRequest.user_texts` only, with precompiled regexes using `\b` boundaries;
-  - returns `ClassificationResult.matched_rules` strings such as `keyword:step by step`, `response_format:json_object`, `tokens>=2000`, `turns>=8`, `tools`, `images`, `default`.
+  - returns `ClassificationResult.matched_rules` strings such as `keyword:step by step`, `response_format`, `tokens>=2000`, `turns>=8`, `tools`, `images`, `default`.
 
   Makes T031 pass. Depends on T033.
-- [ ] T035 [P] [US3] Implement `resolve_required_capabilities(classification, request, estimated_tokens, rules) -> frozenset[Capability]` in `src/intelliroute/domain/capabilities.py` (spec FR-005.1). Makes T032 pass.
+- [X] T035 [P] [US3] Implement `resolve_required_capabilities(classification, request, estimated_tokens, rules) -> frozenset[Capability]` in `src/intelliroute/domain/capabilities.py` (spec FR-005.1). Makes T032 pass.
 - [ ] T036 [US3] Create the evaluation-dataset harness (research R19), in two separately verifiable parts:
   - **Part (a), dataset and harness (no human gate)**:
     - `tests/fixtures/classification_eval.yaml`: version 1; 80 request entries, 20 per intended classification, split 10 dev and 10 holdout per class. Each entry has `id`, `split`, `messages`, the optional `response_format`/`tools`/images, and empty `label`, `labeler_a`, `labeler_b`, and `notes` fields. It covers the cases listed in spec SC-004;
@@ -363,6 +363,8 @@ FR-004, FR-005.1, FR-005.7).
   - **Part (b), labeling sign-off (human gate)**: two reviewers fill in `labeler_a` and `labeler_b` independently, the product owner settles disagreements into `label`, and the holdout is frozen by writing `tests/fixtures/classification_eval.holdout.sha256`. All of this happens **before** anyone tunes `config/routing.yaml`. Part (b) removes the skip.
 
   Only the SC-004 accuracy assertion waits on part (b). Depends on T034.
+
+  *Status: part (a) done and verified (80 entries authored; harness runs; the SC-004 gate skips with a clear reason). Part (b), the human labeling sign-off, is pending, so T036 stays open.*
 
 **Checkpoint**: Classification is deterministic, fully unit-tested, and measured against the
 labeled holdout set.

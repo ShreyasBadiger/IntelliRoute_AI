@@ -1,0 +1,1518 @@
+# Classification evaluation dataset (spec SC-004, research R19; T036).
+#
+# 80 synthetic requests, 20 per intended classification (the `id` prefix), split 10 `dev` and
+# 10 `holdout` per class. Coverage: mixed signals, multi-turn conversations, keywords in
+# system/developer/assistant messages, tools, images, and requests within +/-10% of each
+# classification threshold (300 and 2,000 estimated tokens; 3 and 8 turns).
+#
+# T036 part (b), human gate: two reviewers fill `labeler_a` and `labeler_b` independently using
+# the SC-004 definitions, the product owner settles disagreements into `label`, and the holdout
+# is frozen in classification_eval.holdout.sha256 BEFORE config/routing.yaml is tuned. Tuning may
+# use the dev split only. Images are placeholder URLs and are never fetched.
+version: 1
+entries:
+- id: simple-01
+  split: dev
+  messages:
+  - role: user
+    content: What is the capital of Australia?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-02
+  split: dev
+  messages:
+  - role: system
+    content: You are a helpful assistant. Analyze the user's request step by step before answering.
+  - role: user
+    content: How many days are in a leap year?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-03
+  split: dev
+  messages:
+  - role: user
+    content: Translate 'good morning' into Spanish.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-04
+  split: dev
+  messages:
+  - role: user
+    content: Hi there!
+  - role: assistant
+    content: Hello! How can I help you today?
+  - role: user
+    content: What's 15% of 80?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-05
+  split: dev
+  messages:
+  - role: user
+    content: Who wrote Pride and Prejudice?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-06
+  split: dev
+  messages:
+  - role: user
+    content: |-
+      Here is a note from my colleague:
+
+      Priya opened the sync by reviewing the sprint board and the two tickets that slipped. Marco said the vendor contract renewal is due at the end of the month. The design team shared new mockups for the onboarding screens. Support volume was flat week over week, with most tickets about password resets. Lena will follow up with finance about the travel budget for the conference. The office move is still planned for the second week of next month. QA reported that the nightly build has been green for five days in a row. Everyone agreed to keep the Friday demo short, around twenty minutes. Tom asked for volunteers to mentor the two new interns joining in June. The marketing launch date stays the same unless legal raises a concern. Priya opened the sync by reviewing the sprint board and the two tickets that slipped. Marco said the vendor contract renewal is due at the end of the month. The design team shared new mockups for the onboarding screens. Support volume was flat week over week, with most tickets about password resets.
+
+      When is the office move planned?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-07
+  split: dev
+  messages:
+  - role: user
+    content: Convert 5 kilometers to miles.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-08
+  split: dev
+  messages:
+  - role: developer
+    content: Always extract key entities and return them as JSON when the user asks for data.
+  - role: user
+    content: What's the boiling point of water in Fahrenheit?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-09
+  split: dev
+  messages:
+  - role: user
+    content: Define the word 'ephemeral'.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-10
+  split: dev
+  messages:
+  - role: user
+    content: Is 97 a prime number?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-11
+  split: holdout
+  messages:
+  - role: user
+    content: What's the chemical symbol for gold?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-12
+  split: holdout
+  messages:
+  - role: system
+    content: Respond as JSON whenever the user asks for structured output.
+  - role: user
+    content: What year did the Berlin Wall fall?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-13
+  split: holdout
+  messages:
+  - role: user
+    content: Give me a synonym for 'happy'.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-14
+  split: holdout
+  messages:
+  - role: user
+    content: Thanks for the help earlier.
+  - role: assistant
+    content: You're welcome! Anything else?
+  - role: user
+    content: What's the square root of 144?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-15
+  split: holdout
+  messages:
+  - role: user
+    content: What time zone is Tokyo in?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-16
+  split: holdout
+  messages:
+  - role: user
+    content: |-
+      I got this newsletter today:
+
+      Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign. The holiday party will take place at the riverside venue again this year. Remember to submit expense reports before the fifteenth of each month. The book club is reading a mystery novel set in Lisbon. Parking passes for the new garage are available from reception. Our recycling program diverted two tons of waste from landfill last year. Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign. The holiday party will take place at the riverside venue again this year.
+
+      Where is the holiday party this year?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-17
+  split: holdout
+  messages:
+  - role: user
+    content: Spell 'necessary' backwards.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-18
+  split: holdout
+  messages:
+  - role: user
+    content: What does HTTP stand for?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-19
+  split: holdout
+  messages:
+  - role: user
+    content: Tell me a fun fact.
+  - role: assistant
+    content: Let me analyze my favorites... Octopuses have three hearts.
+  - role: user
+    content: Another one, please.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: simple-20
+  split: holdout
+  messages:
+  - role: user
+    content: How many continents are there?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-01
+  split: dev
+  messages:
+  - role: user
+    content: What's the weather in Paris right now, and should I bring an umbrella?
+  tools:
+  - type: function
+    function:
+      name: get_weather
+      description: Get the current weather for a city.
+      parameters:
+        type: object
+        properties:
+          city:
+            type: string
+        required:
+        - city
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-02
+  split: dev
+  messages:
+  - role: user
+    content: Describe what's in this photo and suggest a short caption for social media.
+  images:
+  - https://example.invalid/eval/beach.png
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-03
+  split: dev
+  messages:
+  - role: user
+    content: I'm planning a birthday party for my 8-year-old.
+  - role: assistant
+    content: Fun! How many kids are coming, and do you have a theme in mind?
+  - role: user
+    content: About 12 kids, and she loves space.
+  - role: assistant
+    content: A space theme works well. Do you want ideas for food, games, or decorations?
+  - role: user
+    content: Games and decorations, please.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-04
+  split: dev
+  messages:
+  - role: user
+    content: |-
+      Summarize the following meeting notes into five bullet points:
+
+      Priya opened the sync by reviewing the sprint board and the two tickets that slipped. Marco said the vendor contract renewal is due at the end of the month. The design team shared new mockups for the onboarding screens. Support volume was flat week over week, with most tickets about password resets. Lena will follow up with finance about the travel budget for the conference. The office move is still planned for the second week of next month. QA reported that the nightly build has been green for five days in a row. Everyone agreed to keep the Friday demo short, around twenty minutes. Tom asked for volunteers to mentor the two new interns joining in June. The marketing launch date stays the same unless legal raises a concern. Priya opened the sync by reviewing the sprint board and the two tickets that slipped. Marco said the vendor contract renewal is due at the end of the month. The design team shared new mockups for the onboarding screens. Support volume was flat week over week, with most tickets about password resets. Lena will follow up with finance about the travel budget for the conference. The office move is still planned for the second week of next month.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-05
+  split: dev
+  messages:
+  - role: user
+    content: |-
+      Summarize this article in one paragraph for a general audience:
+
+      Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-06
+  split: dev
+  messages:
+  - role: user
+    content: Write a short professional email to my landlord asking them to fix a leaking kitchen tap,
+      and suggest two possible times for a visit.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-07
+  split: dev
+  messages:
+  - role: user
+    content: I have a pancake recipe for 4 people.
+  - role: assistant
+    content: Great, what would you like to change?
+  - role: user
+    content: I need to make it for 10 people.
+  - role: assistant
+    content: Sure, share the ingredient list and I'll scale it.
+  - role: user
+    content: 200g flour, 2 eggs, 300ml milk, 1 tbsp sugar.
+  - role: assistant
+    content: 'For 10 people: 500g flour, 5 eggs, 750ml milk, 2.5 tbsp sugar.'
+  - role: user
+    content: Can you convert that to cups too?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-08
+  split: dev
+  messages:
+  - role: user
+    content: Schedule a 30 minute call with Dana next Tuesday afternoon about the quarterly roadmap.
+  tools:
+  - type: function
+    function:
+      name: create_event
+      description: Create a calendar event.
+      parameters:
+        type: object
+        properties:
+          title:
+            type: string
+          start:
+            type: string
+          minutes:
+            type: integer
+        required:
+        - title
+        - start
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-09
+  split: dev
+  messages:
+  - role: user
+    content: I'm visiting Portugal for a week in May.
+  - role: assistant
+    content: Lovely! Which cities are you thinking about?
+  - role: user
+    content: Lisbon and Porto, maybe Sintra.
+  - role: assistant
+    content: A nice combination. How do you plan to travel between them?
+  - role: user
+    content: Probably by train.
+  - role: assistant
+    content: Trains between Lisbon and Porto are frequent and comfortable.
+  - role: user
+    content: How many days should I spend in each?
+  - role: assistant
+    content: Roughly four in Lisbon including a Sintra day trip, and three in Porto.
+  - role: user
+    content: Great. Which neighborhoods are best to stay in?
+  - role: assistant
+    content: In Lisbon, Baixa or Chiado; in Porto, Ribeira or Cedofeita.
+  - role: user
+    content: And what should I pack for the weather?
+  - role: assistant
+    content: Layers, a light rain jacket, and comfortable walking shoes.
+  - role: user
+    content: Thanks! Can you put the itinerary together day by day?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-10
+  split: dev
+  messages:
+  - role: system
+    content: Think step by step and analyze every detail.
+  - role: user
+    content: |-
+      Rewrite this paragraph in a friendlier tone:
+
+      Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-11
+  split: holdout
+  messages:
+  - role: user
+    content: Find me running shoes under $100 in size 10 with good arch support.
+  tools:
+  - type: function
+    function:
+      name: search_products
+      description: Search the product catalog.
+      parameters:
+        type: object
+        properties:
+          query:
+            type: string
+          max_price:
+            type: number
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-12
+  split: holdout
+  messages:
+  - role: user
+    content: What breed is this dog, and how big will it get when fully grown?
+  images:
+  - https://example.invalid/eval/dog.png
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-13
+  split: holdout
+  messages:
+  - role: user
+    content: I'm learning Italian. Can you help me practice?
+  - role: assistant
+    content: Certo! Let's start simple. How would you say 'I would like a coffee'?
+  - role: user
+    content: Vorrei un caffÃ¨?
+  - role: assistant
+    content: 'Perfetto! Now try: ''Where is the train station?'''
+  - role: user
+    content: Dov'Ã¨ la stazione? And how do I ask how much a ticket costs?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-14
+  split: holdout
+  messages:
+  - role: user
+    content: |-
+      Proofread this cover letter and fix any grammar or spelling mistakes:
+
+      Priya opened the sync by reviewing the sprint board and the two tickets that slipped. Marco said the vendor contract renewal is due at the end of the month. The design team shared new mockups for the onboarding screens. Support volume was flat week over week, with most tickets about password resets. Lena will follow up with finance about the travel budget for the conference. The office move is still planned for the second week of next month. QA reported that the nightly build has been green for five days in a row. Everyone agreed to keep the Friday demo short, around twenty minutes. Tom asked for volunteers to mentor the two new interns joining in June. The marketing launch date stays the same unless legal raises a concern. Priya opened the sync by reviewing the sprint board and the two tickets that slipped. Marco said the vendor contract renewal is due at the end of the month. The design team shared new mockups for the onboarding screens. Support volume was flat week over week, with most tickets about password resets. Lena will follow up with finance about the travel budget for the conference.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-15
+  split: holdout
+  messages:
+  - role: user
+    content: |-
+      Give me a short summary of this report for my manager:
+
+      Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables. Volunteers often run workshops for children on how seeds sprout and grow. Some apartment buildings now include shared planters in their common areas. Rainwater barrels help gardeners keep plants healthy during dry spells. Urban gardening has grown quickly in many cities over the last decade. Rooftops, balconies, and small backyard plots now produce herbs and vegetables. Community gardens give neighbors a shared space to grow food and meet each other. Raised beds make it easier to control soil quality in areas with poor ground. Many growers start with tomatoes, lettuce, and basil because they are forgiving. Watering early in the morning reduces evaporation during hot summer days. Composting kitchen scraps returns nutrients to the soil and cuts household waste. Local councils sometimes offer free seedlings during spring planting events. Pollinators such as bees benefit from flowering plants mixed among the vegetables.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-16
+  split: holdout
+  messages:
+  - role: user
+    content: Write a 300-word blog introduction about the benefits of remote work for small teams.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-17
+  split: holdout
+  messages:
+  - role: user
+    content: My order arrived with a cracked screen protector.
+  - role: assistant
+    content: Sorry to hear that! Could you share your order number?
+  - role: user
+    content: It's 48213.
+  - role: assistant
+    content: Thanks. Would you prefer a replacement or a refund?
+  - role: user
+    content: A replacement, please.
+  - role: assistant
+    content: Done. Anything else I can help with?
+  - role: user
+    content: Yes, can you also update my shipping address and tell me when it will arrive?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-18
+  split: holdout
+  messages:
+  - role: user
+    content: Here's a photo of my fridge. Add whatever basics I'm missing to my shopping list.
+  tools:
+  - type: function
+    function:
+      name: add_to_list
+      description: Add items to the shopping list.
+      parameters:
+        type: object
+        properties:
+          items:
+            type: array
+            items:
+              type: string
+  images:
+  - https://example.invalid/eval/fridge.png
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-19
+  split: holdout
+  messages:
+  - role: user
+    content: |-
+      Turn these notes into a polished company newsletter with headings:
+
+      Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign. The holiday party will take place at the riverside venue again this year. Remember to submit expense reports before the fifteenth of each month. The book club is reading a mystery novel set in Lisbon. Parking passes for the new garage are available from reception. Our recycling program diverted two tons of waste from landfill last year. Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign. The holiday party will take place at the riverside venue again this year. Remember to submit expense reports before the fifteenth of each month. The book club is reading a mystery novel set in Lisbon. Parking passes for the new garage are available from reception. Our recycling program diverted two tons of waste from landfill last year. Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign. The holiday party will take place at the riverside venue again this year. Remember to submit expense reports before the fifteenth of each month. The book club is reading a mystery novel set in Lisbon. Parking passes for the new garage are available from reception. Our recycling program diverted two tons of waste from landfill last year. Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign. The holiday party will take place at the riverside venue again this year. Remember to submit expense reports before the fifteenth of each month. The book club is reading a mystery novel set in Lisbon. Parking passes for the new garage are available from reception. Our recycling program diverted two tons of waste from landfill last year. Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign. The holiday party will take place at the riverside venue again this year. Remember to submit expense reports before the fifteenth of each month. The book club is reading a mystery novel set in Lisbon. Parking passes for the new garage are available from reception. Our recycling program diverted two tons of waste from landfill last year. Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign. The holiday party will take place at the riverside venue again this year. Remember to submit expense reports before the fifteenth of each month. The book club is reading a mystery novel set in Lisbon. Parking passes for the new garage are available from reception. Our recycling program diverted two tons of waste from landfill last year. Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign. The holiday party will take place at the riverside venue again this year. Remember to submit expense reports before the fifteenth of each month. The book club is reading a mystery novel set in Lisbon. Parking passes for the new garage are available from reception. Our recycling program diverted two tons of waste from landfill last year. Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign. The holiday party will take place at the riverside venue again this year. Remember to submit expense reports before the fifteenth of each month. The book club is reading a mystery novel set in Lisbon. Parking passes for the new garage are available from reception. Our recycling program diverted two tons of waste from landfill last year. Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign. The holiday party will take place at the riverside venue again this year. Remember to submit expense reports before the fifteenth of each month. The book club is reading a mystery novel set in Lisbon. Parking passes for the new garage are available from reception. Our recycling program diverted two tons of waste from landfill last year. Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign. The holiday party will take place at the riverside venue again this year. Remember to submit expense reports before the fifteenth of each month. The book club is reading a mystery novel set in Lisbon. Parking passes for the new garage are available from reception. Our recycling program diverted two tons of waste from landfill last year. Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign. The holiday party will take place at the riverside venue again this year. Remember to submit expense reports before the fifteenth of each month. The book club is reading a mystery novel set in Lisbon. Parking passes for the new garage are available from reception. Our recycling program diverted two tons of waste from landfill last year. Our team welcomed three new engineers this quarter. The mobile app reached four hundred thousand monthly users. We hosted a charity bake sale that raised funds for the local shelter. The new coffee machine on the third floor is finally working. Customer satisfaction scores rose slightly after the help center redesign.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: moderate-20
+  split: holdout
+  messages:
+  - role: user
+    content: My website button isn't centered.
+  - role: assistant
+    content: Can you share the CSS for the button and its container?
+  - role: user
+    content: '.wrap { width: 100%; } .btn { margin: 0 auto; }'
+  - role: assistant
+    content: Is the button an inline element? margin auto only centers block elements.
+  - role: user
+    content: Ah, it's an <a> tag. What should I change, and will it still work on mobile?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-01
+  split: dev
+  messages:
+  - role: user
+    content: Analyze the trade-offs between microservices and a modular monolith for a 10-person startup.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-02
+  split: dev
+  messages:
+  - role: user
+    content: Prove that the square root of 2 is irrational.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-03
+  split: dev
+  messages:
+  - role: user
+    content: Compare PostgreSQL and MongoDB for an event-sourcing system and recommend one.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-04
+  split: dev
+  messages:
+  - role: user
+    content: |-
+      Here are our logs from yesterday's outage:
+
+      2026-11-01 14:00:00 [api-gateway] connection pool usage at 40%
+      2026-11-02 14:01:13 [orders-db] health check failed for replica 2
+      2026-11-03 14:02:26 [payments] disk usage on node-3 at 54%
+      2026-11-01 14:03:39 [auth] request latency p99 610ms
+      2026-11-02 14:04:52 [cache] queue depth 680 messages
+      2026-11-03 14:05:05 [worker] timeout waiting for lock on table orders
+      2026-11-01 14:06:18 [api-gateway] retrying upstream call, attempt 2
+      2026-11-02 14:07:31 [orders-db] deployment step 3 completed
+      2026-11-03 14:08:44 [payments] connection pool usage at 96%
+      2026-11-01 14:09:57 [auth] health check failed for replica 5
+      2026-11-02 14:10:10 [cache] disk usage on node-1 at 51%
+      2026-11-03 14:11:23 [worker] request latency p99 580ms
+      2026-11-01 14:12:36 [api-gateway] queue depth 650 messages
+      2026-11-02 14:13:49 [orders-db] timeout waiting for lock on table orders
+      2026-11-03 14:14:02 [payments] retrying upstream call, attempt 5
+      2026-11-01 14:15:15 [auth] deployment step 1 completed
+      2026-11-02 14:16:28 [cache] connection pool usage at 93%
+      2026-11-03 14:17:41 [worker] health check failed for replica 3
+      2026-11-01 14:18:54 [api-gateway] disk usage on node-4 at 48%
+      2026-11-02 14:19:07 [orders-db] request latency p99 550ms
+      2026-11-03 14:20:20 [payments] queue depth 620 messages
+      2026-11-01 14:21:33 [auth] timeout waiting for lock on table orders
+      2026-11-02 14:22:46 [cache] retrying upstream call, attempt 3
+      2026-11-03 14:23:59 [worker] deployment step 4 completed
+      2026-11-01 14:24:12 [api-gateway] connection pool usage at 90%
+      2026-11-02 14:25:25 [orders-db] health check failed for replica 1
+      2026-11-03 14:26:38 [payments] disk usage on node-2 at 45%
+      2026-11-01 14:27:51 [auth] request latency p99 520ms
+      2026-11-02 14:28:04 [cache] queue depth 590 messages
+      2026-11-03 14:29:17 [worker] timeout waiting for lock on table orders
+      2026-11-01 14:30:30 [api-gateway] retrying upstream call, attempt 1
+      2026-11-02 14:31:43 [orders-db] deployment step 2 completed
+      2026-11-03 14:32:56 [payments] connection pool usage at 87%
+      2026-11-01 14:33:09 [auth] health check failed for replica 4
+      2026-11-02 14:34:22 [cache] disk usage on node-5 at 42%
+      2026-11-03 14:35:35 [worker] request latency p99 490ms
+      2026-11-01 14:36:48 [api-gateway] queue depth 560 messages
+      2026-11-02 14:37:01 [orders-db] timeout waiting for lock on table orders
+      2026-11-03 14:38:14 [payments] retrying upstream call, attempt 4
+      2026-11-01 14:39:27 [auth] deployment step 5 completed
+      2026-11-02 14:40:40 [cache] connection pool usage at 84%
+      2026-11-03 14:41:53 [worker] health check failed for replica 2
+      2026-11-01 14:42:06 [api-gateway] disk usage on node-3 at 98%
+      2026-11-02 14:43:19 [orders-db] request latency p99 460ms
+      2026-11-03 14:44:32 [payments] queue depth 530 messages
+      2026-11-01 14:45:45 [auth] timeout waiting for lock on table orders
+      2026-11-02 14:46:58 [cache] retrying upstream call, attempt 2
+      2026-11-03 14:47:11 [worker] deployment step 3 completed
+      2026-11-01 14:48:24 [api-gateway] connection pool usage at 81%
+      2026-11-02 14:49:37 [orders-db] health check failed for replica 5
+      2026-11-03 14:50:50 [payments] disk usage on node-1 at 95%
+      2026-11-01 14:51:03 [auth] request latency p99 430ms
+      2026-11-02 14:52:16 [cache] queue depth 500 messages
+      2026-11-03 14:53:29 [worker] timeout waiting for lock on table orders
+      2026-11-01 14:54:42 [api-gateway] retrying upstream call, attempt 5
+      2026-11-02 14:55:55 [orders-db] deployment step 1 completed
+      2026-11-03 14:56:08 [payments] connection pool usage at 78%
+      2026-11-01 14:57:21 [auth] health check failed for replica 3
+      2026-11-02 14:58:34 [cache] disk usage on node-4 at 92%
+      2026-11-03 14:59:47 [worker] request latency p99 400ms
+      2026-11-01 15:00:00 [api-gateway] queue depth 470 messages
+      2026-11-02 15:01:13 [orders-db] timeout waiting for lock on table orders
+      2026-11-03 15:02:26 [payments] retrying upstream call, attempt 3
+      2026-11-01 15:03:39 [auth] deployment step 4 completed
+      2026-11-02 15:04:52 [cache] connection pool usage at 75%
+      2026-11-03 15:05:05 [worker] health check failed for replica 1
+      2026-11-01 15:06:18 [api-gateway] disk usage on node-2 at 89%
+      2026-11-02 15:07:31 [orders-db] request latency p99 960ms
+      2026-11-03 15:08:44 [payments] queue depth 440 messages
+      2026-11-01 15:09:57 [auth] timeout waiting for lock on table orders
+      2026-11-02 15:10:10 [cache] retrying upstream call, attempt 1
+      2026-11-03 15:11:23 [worker] deployment step 2 completed
+      2026-11-01 15:12:36 [api-gateway] connection pool usage at 72%
+      2026-11-02 15:13:49 [orders-db] health check failed for replica 4
+      2026-11-03 15:14:02 [payments] disk usage on node-5 at 86%
+      2026-11-01 15:15:15 [auth] request latency p99 930ms
+      2026-11-02 15:16:28 [cache] queue depth 410 messages
+      2026-11-03 15:17:41 [worker] timeout waiting for lock on table orders
+      2026-11-01 15:18:54 [api-gateway] retrying upstream call, attempt 4
+      2026-11-02 15:19:07 [orders-db] deployment step 5 completed
+      2026-11-03 15:20:20 [payments] connection pool usage at 69%
+      2026-11-01 15:21:33 [auth] health check failed for replica 2
+      2026-11-02 15:22:46 [cache] disk usage on node-3 at 83%
+      2026-11-03 15:23:59 [worker] request latency p99 900ms
+      2026-11-01 15:24:12 [api-gateway] queue depth 970 messages
+      2026-11-02 15:25:25 [orders-db] timeout waiting for lock on table orders
+      2026-11-03 15:26:38 [payments] retrying upstream call, attempt 2
+      2026-11-01 15:27:51 [auth] deployment step 3 completed
+      2026-11-02 15:28:04 [cache] connection pool usage at 66%
+      2026-11-03 15:29:17 [worker] health check failed for replica 5
+      2026-11-01 15:30:30 [api-gateway] disk usage on node-1 at 80%
+      2026-11-02 15:31:43 [orders-db] request latency p99 870ms
+      2026-11-03 15:32:56 [payments] queue depth 940 messages
+      2026-11-01 15:33:09 [auth] timeout waiting for lock on table orders
+      2026-11-02 15:34:22 [cache] retrying upstream call, attempt 5
+      2026-11-03 15:35:35 [worker] deployment step 1 completed
+      2026-11-01 15:36:48 [api-gateway] connection pool usage at 63%
+      2026-11-02 15:37:01 [orders-db] health check failed for replica 3
+      2026-11-03 15:38:14 [payments] disk usage on node-4 at 77%
+      2026-11-01 15:39:27 [auth] request latency p99 840ms
+      2026-11-02 15:40:40 [cache] queue depth 910 messages
+      2026-11-03 15:41:53 [worker] timeout waiting for lock on table orders
+      2026-11-01 15:42:06 [api-gateway] retrying upstream call, attempt 3
+      2026-11-02 15:43:19 [orders-db] deployment step 4 completed
+      2026-11-03 15:44:32 [payments] connection pool usage at 60%
+      2026-11-01 15:45:45 [auth] health check failed for replica 1
+      2026-11-02 15:46:58 [cache] disk usage on node-2 at 74%
+      2026-11-03 15:47:11 [worker] request latency p99 810ms
+      2026-11-01 15:48:24 [api-gateway] queue depth 880 messages
+      2026-11-02 15:49:37 [orders-db] timeout waiting for lock on table orders
+      2026-11-03 15:50:50 [payments] retrying upstream call, attempt 1
+      2026-11-01 15:51:03 [auth] deployment step 2 completed
+      2026-11-02 15:52:16 [cache] connection pool usage at 57%
+      2026-11-03 15:53:29 [worker] health check failed for replica 4
+      2026-11-01 15:54:42 [api-gateway] disk usage on node-5 at 71%
+      2026-11-02 15:55:55 [orders-db] request latency p99 780ms
+      2026-11-03 15:56:08 [payments] queue depth 850 messages
+      2026-11-01 15:57:21 [auth] timeout waiting for lock on table orders
+      2026-11-02 15:58:34 [cache] retrying upstream call, attempt 4
+      2026-11-03 15:59:47 [worker] deployment step 5 completed
+      2026-11-01 16:00:00 [api-gateway] connection pool usage at 54%
+      2026-11-02 16:01:13 [orders-db] health check failed for replica 2
+      2026-11-03 16:02:26 [payments] disk usage on node-3 at 68%
+      2026-11-01 16:03:39 [auth] request latency p99 750ms
+      2026-11-02 16:04:52 [cache] queue depth 820 messages
+      2026-11-03 16:05:05 [worker] timeout waiting for lock on table orders
+      2026-11-01 16:06:18 [api-gateway] retrying upstream call, attempt 2
+      2026-11-02 16:07:31 [orders-db] deployment step 3 completed
+      2026-11-03 16:08:44 [payments] connection pool usage at 51%
+      2026-11-01 16:09:57 [auth] health check failed for replica 5
+
+      What went wrong? Walk me through the timeline and what we should fix first.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-05
+  split: dev
+  messages:
+  - role: user
+    content: My Python service slows down after a few hours.
+  - role: assistant
+    content: Does memory usage grow over time?
+  - role: user
+    content: Yes, steadily.
+  - role: assistant
+    content: Do you keep any global caches or listeners?
+  - role: user
+    content: We have a cache with callbacks.
+  - role: assistant
+    content: Are callbacks ever removed?
+  - role: user
+    content: I don't think so.
+  - role: assistant
+    content: That could leak closures. Can you share how requests register them?
+  - role: user
+    content: Each request adds a lambda that logs the key.
+  - role: assistant
+    content: So every request leaves a reference behind.
+  - role: user
+    content: Right, and the request objects are large.
+  - role: assistant
+    content: That fits the steady growth.
+  - role: user
+    content: Also, CPU spikes every 10 minutes.
+  - role: assistant
+    content: Possibly garbage collection under memory pressure.
+  - role: user
+    content: So what's the full picture, and how do I fix both problems safely in production?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-06
+  split: dev
+  messages:
+  - role: user
+    content: Derive the formula for the sum of a finite geometric series.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-07
+  split: dev
+  messages:
+  - role: user
+    content: Evaluate whether churn increased after last month's price change and explain your reasoning
+      step by step.
+  tools:
+  - type: function
+    function:
+      name: run_sql
+      description: Run a read-only SQL query against the analytics warehouse.
+      parameters:
+        type: object
+        properties:
+          query:
+            type: string
+        required:
+        - query
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-08
+  split: dev
+  messages:
+  - role: user
+    content: Analyze this architecture diagram and identify every single point of failure.
+  images:
+  - https://example.invalid/eval/architecture.png
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-09
+  split: dev
+  messages:
+  - role: user
+    content: Plan a migration from on-prem MySQL to a managed cloud database with zero downtime, including
+      a rollback strategy.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-10
+  split: dev
+  messages:
+  - role: system
+    content: Extract nothing; just chat with the user.
+  - role: user
+    content: |-
+      Find the root cause of the memory leak in this code:
+
+      class SessionCache:
+          def __init__(self):
+              self._items = {}
+              self._listeners = []
+          def add_listener(self, fn):
+              self._listeners.append(fn)
+          def put(self, key, value):
+              self._items[key] = value
+              for fn in self._listeners:
+                  fn(key, value)
+      def handle_request(request, cache):
+          cache.add_listener(lambda k, v: request.log(k))
+          cache.put(request.id, request.payload)
+          return request.respond()
+      class SessionCache:
+          def __init__(self):
+              self._items = {}
+              self._listeners = []
+          def add_listener(self, fn):
+              self._listeners.append(fn)
+          def put(self, key, value):
+              self._items[key] = value
+              for fn in self._listeners:
+                  fn(key, value)
+      def handle_request(request, cache):
+          cache.add_listener(lambda k, v: request.log(k))
+          cache.put(request.id, request.payload)
+          return request.respond()
+      class SessionCache:
+          def __init__(self):
+              self._items = {}
+              self._listeners = []
+          def add_listener(self, fn):
+              self._listeners.append(fn)
+          def put(self, key, value):
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-11
+  split: holdout
+  messages:
+  - role: user
+    content: Compare the time complexity of quicksort and mergesort, and explain when each is preferable.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-12
+  split: holdout
+  messages:
+  - role: user
+    content: Evaluate the risks of rolling out this feature flag to 100% of users at once.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-13
+  split: holdout
+  messages:
+  - role: user
+    content: |-
+      Below is our supplier agreement.
+
+      1. Payment. The Customer shall pay each invoice within 30 days of receipt.
+      2. Termination. Either party may terminate this Agreement with 45 days written notice.
+      3. Liability. Total liability under this Agreement shall not exceed fees paid in 60 months.
+      4. Confidentiality. Confidential information must be protected for 12 months after termination.
+      5. Renewal. This Agreement renews automatically for successive periods of 24 months.
+      6. Support. The Supplier will respond to critical support requests within 90 hours.
+      7. Audit. The Customer may audit relevant records once every 30 months.
+      8. Notices. Notices are effective 45 days after being sent by registered mail.
+      9. Payment. The Customer shall pay each invoice within 60 days of receipt.
+      10. Termination. Either party may terminate this Agreement with 12 days written notice.
+      11. Liability. Total liability under this Agreement shall not exceed fees paid in 24 months.
+      12. Confidentiality. Confidential information must be protected for 90 months after termination.
+      13. Renewal. This Agreement renews automatically for successive periods of 30 months.
+      14. Support. The Supplier will respond to critical support requests within 45 hours.
+      15. Audit. The Customer may audit relevant records once every 60 months.
+      16. Notices. Notices are effective 12 days after being sent by registered mail.
+      17. Payment. The Customer shall pay each invoice within 24 days of receipt.
+      18. Termination. Either party may terminate this Agreement with 90 days written notice.
+      19. Liability. Total liability under this Agreement shall not exceed fees paid in 30 months.
+      20. Confidentiality. Confidential information must be protected for 45 months after termination.
+      21. Renewal. This Agreement renews automatically for successive periods of 60 months.
+      22. Support. The Supplier will respond to critical support requests within 12 hours.
+      23. Audit. The Customer may audit relevant records once every 24 months.
+      24. Notices. Notices are effective 90 days after being sent by registered mail.
+      25. Payment. The Customer shall pay each invoice within 30 days of receipt.
+      26. Termination. Either party may terminate this Agreement with 45 days written notice.
+      27. Liability. Total liability under this Agreement shall not exceed fees paid in 60 months.
+      28. Confidentiality. Confidential information must be protected for 12 months after termination.
+      29. Renewal. This Agreement renews automatically for successive periods of 24 months.
+      30. Support. The Supplier will respond to critical support requests within 90 hours.
+      31. Audit. The Customer may audit relevant records once every 30 months.
+      32. Notices. Notices are effective 45 days after being sent by registered mail.
+      33. Payment. The Customer shall pay each invoice within 60 days of receipt.
+      34. Termination. Either party may terminate this Agreement with 12 days written notice.
+      35. Liability. Total liability under this Agreement shall not exceed fees paid in 24 months.
+      36. Confidentiality. Confidential information must be protected for 90 months after termination.
+      37. Renewal. This Agreement renews automatically for successive periods of 30 months.
+      38. Support. The Supplier will respond to critical support requests within 45 hours.
+      39. Audit. The Customer may audit relevant records once every 60 months.
+      40. Notices. Notices are effective 12 days after being sent by registered mail.
+      41. Payment. The Customer shall pay each invoice within 24 days of receipt.
+      42. Termination. Either party may terminate this Agreement with 90 days written notice.
+      43. Liability. Total liability under this Agreement shall not exceed fees paid in 30 months.
+      44. Confidentiality. Confidential information must be protected for 45 months after termination.
+      45. Renewal. This Agreement renews automatically for successive periods of 60 months.
+      46. Support. The Supplier will respond to critical support requests within 12 hours.
+      47. Audit. The Customer may audit relevant records once every 24 months.
+      48. Notices. Notices are effective 90 days after being sent by registered mail.
+      49. Payment. The Customer shall pay each invoice within 30 days of receipt.
+      50. Termination. Either party may terminate this Agreement with 45 days written notice.
+      51. Liability. Total liability under this Agreement shall not exceed fees paid in 60 months.
+      52. Confidentiality. Confidential information must be protected for 12 months after termination.
+      53. Renewal. This Agreement renews automatically for successive periods of 24 months.
+      54. Support. The Supplier will respond to critical support requests within 90 hours.
+      55. Audit. The Customer may audit relevant records once every 30 months.
+      56. Notices. Notices are effective 45 days after being sent by registered mail.
+      57. Payment. The Customer shall pay each invoice within 60 days of receipt.
+      58. Termination. Either party may terminate this Agreement with 12 days written notice.
+      59. Liability. Total liability under this Agreement shall not exceed fees paid in 24 months.
+      60. Confidentiality. Confidential information must be protected for 90 months after termination.
+      61. Renewal. This Agreement renews automatically for successive periods of 30 months.
+      62. Support. The Supplier will respond to critical support requests within 45 hours.
+      63. Audit. The Customer may audit relevant records once every 60 months.
+      64. Notices. Notices are effective 12 days after being sent by registered mail.
+      65. Payment. The Customer shall pay each invoice within 24 days of receipt.
+      66. Termination. Either party may terminate this Agreement with 90 days written notice.
+      67. Liability. Total liability under this Agreement shall not exceed fees paid in 30 months.
+      68. Confidentiality. Confidential information must be protected for 45 months after termination.
+      69. Renewal. This Agreement renews automatically for successive periods of 60 months.
+      70. Support. The Supplier will respond to critical support requests within 12 hours.
+      71. Audit. The Customer may audit relevant records once every 24 months.
+      72. Notices. Notices are effective 90 days after being sent by registered mail.
+      73. Payment. The Customer shall pay each invoice within 30 days of receipt.
+      74. Termination. Either party may terminate this Agreement with 45 days written notice.
+      75. Liability. Total liability under this Agreement shall not exceed fees paid in 60 months.
+      76. Confidentiality. Confidential information must be protected for 12 months after termination.
+      77. Renewal. This Agreement renews automatically for successive periods of 24 months.
+      78. Support. The Supplier will respond to critical support requests within 90 hours.
+      79. Audit. The Customer may audit relevant records once every 30 months.
+      80. Notices. Notices are effective 45 days after being sent by registered mail.
+      81. Payment. The Customer shall pay each invoice within 60 days of receipt.
+      82. Termination. Either party may terminate this Agreement with 12 days written notice.
+      83. Liability. Total liability under this Agreement shall not exceed fees paid in 24 months.
+      84. Confidentiality. Confidential information must be protected for 90 months after termination.
+      85. Renewal. This Agreement renews automatically for successive periods of 30 months.
+      86. Support. The Supplier will respond to critical support requests within 45 hours.
+      87. Audit. The Customer may audit relevant records once every 60 months.
+      88. Notices. Notices are effective 12 days after being sent by registered mail.
+      89. Payment. The Customer shall pay each invoice within 24 days of receipt.
+      90. Termination. Either party may terminate this Agreement with 90 days written notice.
+      91. Liability. Total liability under this Agreement shall not exceed fees paid in 30 months.
+      92. Confidentiality. Confidential information must be protected for 45 months after termination.
+      93. Renewal. This Agreement renews automatically for successive periods of 60 months.
+      94. Support. The Supplier will respond to critical support requests within 12 hours.
+      95. Audit. The Customer may audit relevant records once every 24 months.
+      96. Notices. Notices are effective 90 days after being sent by registered mail.
+
+      Identify clauses that conflict with each other and explain why they conflict.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-14
+  split: holdout
+  messages:
+  - role: user
+    content: We're designing a notification system.
+  - role: assistant
+    content: What channels do you need to support?
+  - role: user
+    content: Email, SMS, and push.
+  - role: assistant
+    content: What volume do you expect?
+  - role: user
+    content: About 5 million notifications a day.
+  - role: assistant
+    content: Do any notifications have strict latency requirements?
+  - role: user
+    content: Password resets must arrive within seconds.
+  - role: assistant
+    content: Then you'll want a priority path for those.
+  - role: user
+    content: We also need per-user preferences.
+  - role: assistant
+    content: A preferences service can be consulted before dispatch.
+  - role: user
+    content: What about retries when a provider is down?
+  - role: assistant
+    content: A queue with backoff and a dead-letter queue works well.
+  - role: user
+    content: And deduplication?
+  - role: assistant
+    content: Use idempotency keys per notification.
+  - role: user
+    content: How do we keep costs under control for SMS?
+  - role: assistant
+    content: Batching and preferring push where users allow it help.
+  - role: user
+    content: Given all of that, what architecture would you propose and why?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-15
+  split: holdout
+  messages:
+  - role: user
+    content: Analyse the impact of a 2% interest rate increase on a portfolio of 30-year fixed mortgages.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-16
+  split: holdout
+  messages:
+  - role: user
+    content: Walk me step by step through how TLS 1.3 establishes a session key.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-17
+  split: holdout
+  messages:
+  - role: user
+    content: 'Prove or disprove: every bounded monotonic sequence of real numbers converges.'
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-18
+  split: holdout
+  messages:
+  - role: user
+    content: 'I''m stuck on an integral: the integral of x times e to the x.'
+  - role: assistant
+    content: Have you tried integration by parts?
+  - role: user
+    content: Yes, but I'm not sure which part is u.
+  - role: assistant
+    content: Try u = x and dv = e^x dx.
+  - role: user
+    content: So du = dx and v = e^x?
+  - role: assistant
+    content: Exactly. Now apply the formula.
+  - role: user
+    content: x e^x minus the integral of e^x?
+  - role: assistant
+    content: Right. What's that last integral?
+  - role: user
+    content: Just e^x, so x e^x - e^x + C.
+  - role: assistant
+    content: Correct!
+  - role: user
+    content: Now what about x squared times e to the x?
+  - role: assistant
+    content: You'll need to apply parts twice.
+  - role: user
+    content: Can you show the whole reasoning so I understand the general pattern?
+  - role: assistant
+    content: Sure, which part do you want to start with?
+  - role: user
+    content: Start from the first substitution and justify each step.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-19
+  split: holdout
+  messages:
+  - role: user
+    content: What are the tradeoffs of using eventual consistency for a shopping cart?
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: complex_reasoning-20
+  split: holdout
+  messages:
+  - role: user
+    content: Design a rate limiter for a multi-tenant API that stays fair across tenants, then justify
+      your design decisions.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-01
+  split: dev
+  messages:
+  - role: user
+    content: List three European capitals with their populations.
+  response_format: &id001
+    type: json_object
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-02
+  split: dev
+  messages:
+  - role: user
+    content: 'Extract all email addresses from this text: Contact ana@example.com for sales, or bob@example.org
+      for support. Billing is billing@example.net.'
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-03
+  split: dev
+  messages:
+  - role: user
+    content: Generate a product record for a blue ceramic coffee mug.
+  response_format:
+    type: json_schema
+    json_schema:
+      name: product
+      schema:
+        type: object
+        properties:
+          name:
+            type: string
+          color:
+            type: string
+          price:
+            type: number
+        required:
+        - name
+        - color
+        - price
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-04
+  split: dev
+  messages:
+  - role: user
+    content: 'Return the following contact details as JSON: John Smith, 555-0100, john@example.com.'
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-05
+  split: dev
+  messages:
+  - role: user
+    content: 'Analyze the sentiment of each review and compare them: ''Loved it!'', ''Too slow.'', ''Fine
+      for the price.'''
+  response_format: *id001
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-06
+  split: dev
+  messages:
+  - role: user
+    content: Extract the line items and the total from this receipt.
+  images:
+  - https://example.invalid/eval/receipt.png
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-07
+  split: dev
+  messages:
+  - role: user
+    content: 'Extract the order number from this message and then look up its status: ''Hi, my order 77120
+      never arrived.'''
+  tools:
+  - type: function
+    function:
+      name: get_order_status
+      description: Look up an order by its number.
+      parameters:
+        type: object
+        properties:
+          order_number:
+            type: string
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-08
+  split: dev
+  messages:
+  - role: user
+    content: |-
+      Extract every date and its associated event from this company history:
+
+      On 2018-01-01, the board approved the annual budget.
+      On 2019-02-08, the warehouse in Leeds opened.
+      On 2020-03-15, the company signed a lease for a new office.
+      On 2021-04-22, the first customer conference was held.
+      On 2022-05-01, the product line was renamed.
+      On 2023-06-08, a new chief financial officer started.
+      On 2024-07-15, the mobile app was released in Canada.
+      On 2025-08-22, the support team moved to a new ticketing system.
+      On 2018-09-01, the board approved the annual budget.
+      On 2019-10-08, the warehouse in Leeds opened.
+      On 2020-11-15, the company signed a lease for a new office.
+      On 2021-12-22, the first customer conference was held.
+      On 2022-01-01, the product line was renamed.
+      On 2023-02-08, a new chief financial officer started.
+      On 2024-03-15, the mobile app was released in Canada.
+      On 2025-04-22, the support team moved to a new ticketing system.
+      On 2018-05-01, the board approved the annual budget.
+      On 2019-06-08, the warehouse in Leeds opened.
+      On 2020-07-15, the company signed a lease for a new office.
+      On 2021-08-22, the first customer conference was held.
+      On 2022-09-01, the product line was renamed.
+      On 2023-10-08, a new chief financial officer started.
+      On 2024-11-15, the mobile app was released in Canada.
+      On 2025-12-22, the support team moved to a new ticketing system.
+      On 2018-01-01, the board approved the annual budget.
+      On 2019-02-08, the warehouse in Leeds opened.
+      On 2020-03-15, the company signed a lease for a new office.
+      On 2021-04-22, the first customer conference was held.
+      On 2022-05-01, the product line was renamed.
+      On 2023-06-08, a new chief financial officer started.
+      On 2024-07-15, the mobile app was released in Canada.
+      On 2025-08-22, the support team moved to a new ticketing system.
+      On 2018-09-01, the board approved the annual budget.
+      On 2019-10-08, the warehouse in Leeds opened.
+      On 2020-11-15, the company signed a lease for a new office.
+      On 2021-12-22, the first customer conference was held.
+      On 2022-01-01, the product line was renamed.
+      On 2023-02-08, a new chief financial officer started.
+      On 2024-03-15, the mobile app was released in Canada.
+      On 2025-04-22, the support team moved to a new ticketing system.
+      On 2018-05-01, the board approved the annual budget.
+      On 2019-06-08, the warehouse in Leeds opened.
+      On 2020-07-15, the company signed a lease for a new office.
+      On 2021-08-22, the first customer conference was held.
+      On 2022-09-01, the product line was renamed.
+      On 2023-10-08, a new chief financial officer started.
+      On 2024-11-15, the mobile app was released in Canada.
+      On 2025-12-22, the support team moved to a new ticketing system.
+      On 2018-01-01, the board approved the annual budget.
+      On 2019-02-08, the warehouse in Leeds opened.
+      On 2020-03-15, the company signed a lease for a new office.
+      On 2021-04-22, the first customer conference was held.
+      On 2022-05-01, the product line was renamed.
+      On 2023-06-08, a new chief financial officer started.
+      On 2024-07-15, the mobile app was released in Canada.
+      On 2025-08-22, the support team moved to a new ticketing system.
+      On 2018-09-01, the board approved the annual budget.
+      On 2019-10-08, the warehouse in Leeds opened.
+      On 2020-11-15, the company signed a lease for a new office.
+      On 2021-12-22, the first customer conference was held.
+      On 2022-01-01, the product line was renamed.
+      On 2023-02-08, a new chief financial officer started.
+      On 2024-03-15, the mobile app was released in Canada.
+      On 2025-04-22, the support team moved to a new ticketing system.
+      On 2018-05-01, the board approved the annual budget.
+      On 2019-06-08, the warehouse in Leeds opened.
+      On 2020-07-15, the company signed a lease for a new office.
+      On 2021-08-22, the first customer conference was held.
+      On 2022-09-01, the product line was renamed.
+      On 2023-10-08, a new chief financial officer started.
+      On 2024-11-15, the mobile app was released in Canada.
+      On 2025-12-22, the support team moved to a new ticketing system.
+      On 2018-01-01, the board approved the annual budget.
+      On 2019-02-08, the warehouse in Leeds opened.
+      On 2020-03-15, the company signed a lease for a new office.
+      On 2021-04-22, the first customer conference was held.
+      On 2022-05-01, the product line was renamed.
+      On 2023-06-08, a new chief financial officer started.
+      On 2024-07-15, the mobile app was released in Canada.
+      On 2025-08-22, the support team moved to a new ticketing system.
+      On 2018-09-01, the board approved the annual budget.
+      On 2019-10-08, the warehouse in Leeds opened.
+      On 2020-11-15, the company signed a lease for a new office.
+      On 2021-12-22, the first customer conference was held.
+      On 2022-01-01, the product line was renamed.
+      On 2023-02-08, a new chief financial officer started.
+      On 2024-03-15, the mobile app was released in Canada.
+      On 2025-04-22, the support team moved to a new ticketing system.
+      On 2018-05-01, the board approved the annual budget.
+      On 2019-06-08, the warehouse in Leeds opened.
+      On 2020-07-15, the company signed a lease for a new office.
+      On 2021-08-22, the first customer conference was held.
+      On 2022-09-01, the product line was renamed.
+      On 2023-10-08, a new chief financial officer started.
+      On 2024-11-15, the mobile app was released in Canada.
+      On 2025-12-22, the support team moved to a new ticketing system.
+      On 2018-01-01, the board approved the annual budget.
+      On 2019-02-08, the warehouse in Leeds opened.
+      On 2020-03-15, the company signed a lease for a new office.
+      On 2021-04-22, the first customer conference was held.
+      On 2022-05-01, the product line was renamed.
+      On 2023-06-08, a new chief financial officer started.
+      On 2024-07-15, the mobile app was released in Canada.
+      On 2025-08-22, the support team moved to a new ticketing system.
+      On 2018-09-01, the board approved the annual budget.
+      On 2019-10-08, the warehouse in Leeds opened.
+      On 2020-11-15, the company signed a lease for a new office.
+      On 2021-12-22, the first customer conference was held.
+      On 2022-01-01, the product line was renamed.
+      On 2023-02-08, a new chief financial officer started.
+      On 2024-03-15, the mobile app was released in Canada.
+      On 2025-04-22, the support team moved to a new ticketing system.
+      On 2018-05-01, the board approved the annual budget.
+      On 2019-06-08, the warehouse in Leeds opened.
+      On 2020-07-15, the company signed a lease for a new office.
+      On 2021-08-22, the first customer conference was held.
+      On 2022-09-01, the product line was renamed.
+      On 2023-10-08, a new chief financial officer started.
+      On 2024-11-15, the mobile app was released in Canada.
+      On 2025-12-22, the support team moved to a new ticketing system.
+      On 2018-01-01, the board approved the annual budget.
+      On 2019-02-08, the warehouse in Leeds opened.
+      On 2020-03-15, the company signed a lease for a new office.
+      On 2021-04-22, the first customer conference was held.
+      On 2022-05-01, the product line was renamed.
+      On 2023-06-08, a new chief financial officer started.
+      On 2024-07-15, the mobile app was released in Canada.
+      On 2025-08-22, the support team moved to a new ticketing system.
+      On 2018-09-01, the board approved the annual budget.
+      On 2019-10-08, the warehouse in Leeds opened.
+      On 2020-11-15, the company signed a lease for a new office.
+      On 2021-12-22, the first customer conference was held.
+      On 2022-01-01, the product line was renamed.
+      On 2023-02-08, a new chief financial officer started.
+      On 2024-03-15, the mobile app was released in Canada.
+      On 2025-04-22, the support team moved to a new ticketing system.
+      On 2018-05-01, the board approved the annual budget.
+      On 2019-06-08, the warehouse in Leeds opened.
+      On 2020-07-15, the company signed a lease for a new office.
+      On 2021-08-22, the first customer conference was held.
+      On 2022-09-01, the product line was renamed.
+      On 2023-10-08, a new chief financial officer started.
+      On 2024-11-15, the mobile app was released in Canada.
+      On 2025-12-22, the support team moved to a new ticketing system.
+      On 2018-01-01, the board approved the annual budget.
+      On 2019-02-08, the warehouse in Leeds opened.
+      On 2020-03-15, the company signed a lease for a new office.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-09
+  split: dev
+  messages:
+  - role: user
+    content: 'Parse into a table with name, role, and start date: Alice, engineer, March 2021; Ben, designer,
+      June 2022; Chloe, manager, January 2020.'
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-10
+  split: dev
+  messages:
+  - role: user
+    content: 'Write a JSON schema for this CSV header: id,name,email,signup_date,is_active'
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-11
+  split: holdout
+  messages:
+  - role: user
+    content: 'Classify these support tickets by category: ''Can''t log in'', ''Refund request'', ''App
+      crashes on start''.'
+  response_format: *id001
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-12
+  split: holdout
+  messages:
+  - role: user
+    content: |-
+      Extract the invoice number, due date, and amount from this email thread:
+
+      Priya opened the sync by reviewing the sprint board and the two tickets that slipped. Marco said the vendor contract renewal is due at the end of the month. The design team shared new mockups for the onboarding screens. Support volume was flat week over week, with most tickets about password resets. Lena will follow up with finance about the travel budget for the conference. The office move is still planned for the second week of next month. QA reported that the nightly build has been green for five days in a row. Everyone agreed to keep the Friday demo short, around twenty minutes. Tom asked for volunteers to mentor the two new interns joining in June. The marketing launch date stays the same unless legal raises a concern. Priya opened the sync by reviewing the sprint board and the two tickets that slipped. Marco said the vendor contract renewal is due at the end of the month. The design team shared new mockups for the onboarding screens.
+
+      Invoice INV-2291 for $1,240.00 is due on 2027-01-15.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-13
+  split: holdout
+  messages:
+  - role: user
+    content: Create a user profile for a fictional mountain guide.
+  response_format:
+    type: json_schema
+    json_schema:
+      name: profile
+      schema:
+        type: object
+        properties:
+          name:
+            type: string
+          age:
+            type: integer
+          city:
+            type: string
+          bio:
+            type: string
+        required:
+        - name
+        - age
+        - city
+        - bio
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-14
+  split: holdout
+  messages:
+  - role: user
+    content: 'Please extract named entities (people, places, organizations) from this sentence: ''Maria
+      joined UNICEF in Geneva after leaving Oxfam in Nairobi.'''
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-15
+  split: holdout
+  messages:
+  - role: user
+    content: 'Provide the answer as JSON with keys ''city'' and ''country'': where is the Eiffel Tower?'
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-16
+  split: holdout
+  messages:
+  - role: user
+    content: 'Compare these two laptops and give me a structured output with pros and cons for each: Laptop
+      A (16GB RAM, 1.2kg) and Laptop B (32GB RAM, 2.1kg).'
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-17
+  split: holdout
+  messages:
+  - role: user
+    content: Let's recap the planning meeting.
+  - role: assistant
+    content: Sure. You discussed the launch date, hiring, and the budget.
+  - role: user
+    content: Right, Sam owns hiring and Priya owns the budget review by Friday.
+  - role: assistant
+    content: Got it.
+  - role: user
+    content: Now extract the action items with owners and deadlines.
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-18
+  split: holdout
+  messages:
+  - role: system
+    content: Always respond in JSON.
+  - role: user
+    content: Name the planets of the solar system in order from the sun.
+  response_format: *id001
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-19
+  split: holdout
+  messages:
+  - role: user
+    content: 'Turn this recipe into a list of ingredients with quantities, formatted as JSON: two cups
+      of flour, one egg, half a cup of milk, a pinch of salt.'
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''
+- id: structured_extraction-20
+  split: holdout
+  messages:
+  - role: user
+    content: 'Fill in this template from the text. Template: Name: __, Age: __, City: __. Text: ''Oliver,
+      34, moved to Toronto last spring.'''
+  label: ''
+  labeler_a: ''
+  labeler_b: ''
+  notes: ''

@@ -117,7 +117,7 @@ keyword rules. It never carries the `user` field.
 |-------|------|-------|
 | `requested_model` | `str` | `auto` or a model id. |
 | `user_texts` | `tuple[str, ...]` | Text content of `user`-role messages only; used for keyword rules. |
-| `all_text_chars` | `int` | Total characters across all message text parts. |
+| `text_part_chars` | `tuple[int, ...]` | Character count of each text content part, across all messages and roles (each value ≥ 0), so the estimator can apply ⌈chars ÷ 4⌉ per part (spec FR-005.7). Carries counts only, never content. `all_text_chars` is a derived read-only property: the sum of these values. *(Owner-approved resolution, Phase 3: replaces the earlier stored `all_text_chars` field, which couldn't support per-part rounding.)* |
 | `message_count` | `int` | |
 | `turn_count` | `int` | Number of `user` messages. |
 | `image_count` | `int` | Number of `image_url` content parts. |
@@ -128,7 +128,8 @@ keyword rules. It never carries the `user` field.
 ### 2.6 `ClassificationResult`
 
 `classification: Classification`, `matched_rules: tuple[str, ...]` (for example
-`("keyword:step by step",)`, `("response_format:json_schema",)`, `("default",)`), and
+`("keyword:step by step",)`, `("response_format",)`, `("default",)`; `response_format` is the
+structured-output signal, since `RoutingRequest` carries only `structured_output_requested`), and
 `estimated_input_tokens: int`.
 
 ### 2.7 `CandidateEvaluation`

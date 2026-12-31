@@ -27,13 +27,23 @@ class RoutingRequest:
 
     requested_model: str
     user_texts: tuple[str, ...] = field(repr=False)
-    all_text_chars: int
+    text_part_chars: tuple[int, ...]
     message_count: int
     turn_count: int
     image_count: int
     has_tools: bool
     structured_output_requested: bool
     max_output_tokens: int | None
+
+    def __post_init__(self) -> None:
+        if any(c < 0 for c in self.text_part_chars):
+            raise ValueError("RoutingRequest.text_part_chars values must be >= 0")
+        object.__setattr__(self, "user_texts", tuple(self.user_texts))
+        object.__setattr__(self, "text_part_chars", tuple(self.text_part_chars))
+
+    @property
+    def all_text_chars(self) -> int:
+        return sum(self.text_part_chars)
 
 
 @dataclass(frozen=True)
