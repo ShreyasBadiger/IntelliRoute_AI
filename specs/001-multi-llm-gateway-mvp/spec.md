@@ -162,9 +162,13 @@ Controlled amendment approved by the project owner: free-tier LLM APIs for portf
 - Q: Are prices, availability, and rate limits built in? → A: No. Prices come only from model
   configuration, availability only from configuration and credentials, and provider rate limits
   are handled only reactively through 429 and `Retry-After` (FR-009.4, FR-010.6).
-- Q: Are live provider tests part of the automated suite? → A: No. Optional live smoke tests are
-  marked `live`, excluded from every default run, executed only on explicit opt-in with free-tier
-  credentials, and call only `billing: free` models (NFR-010).
+- Q: Are live provider tests part of the automated suite? → A: No. No automated test ever calls a
+  real provider (constitution Principle VI; NFR-010). Real free-tier checks are done only with the
+  standalone manual script `scripts/live_smoke.py`. It is not a test: pytest never collects it,
+  CI never runs it, and it runs only when a developer invokes it explicitly with
+  `--confirm-live`. It calls only `billing: free` models through a client limited to free-only
+  policies, sends a few synthetic requests one at a time, never prints credentials, and fails
+  safely when credentials are missing (owner-approved 2026-12-31, analysis finding C1, Option A).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -343,8 +347,11 @@ confirm the gateway refuses to start and reports the problem.
    succeeds and those models are unavailable with reason `credentials_missing`; when the
    variables are set, they become available with no code change (FR-003.3, FR-010.4).
 9. **Given** a client whose usage policies are all listed in `free_only_policies`, **When** every
-   free model it may use is unavailable, **Then** the request fails with the usual
-   `no_eligible_model` error and is never routed to a paid model (FR-010.5).
+   free model it may use is unavailable, **Then** the request is never routed to a paid model and
+   fails with the existing routing errors (FR-005.2, FR-010.5):
+   - 503 `no_eligible_model` when the client's authorized models exist but none is available,
+     even though other models (paid ones included) are available in the registry;
+   - 503 `no_available_models` when no model in the entire registry is available (step 0).
 10. **Given** a paid model that lists a free-only policy, or a model whose provider model string
     doesn't start with its provider's prefix, **When** the gateway starts, **Then** startup fails
     naming the model entry and field (FR-006.4, FR-010.5).
@@ -922,11 +929,15 @@ listed here for traceability and refined in the implementation plan.
   every exclusion rule, and every tie-break rule.
 - **NFR-010**: All automated tests MUST run with mock LLM providers, with every provider credential
   environment variable unset and all non-loopback network access blocked. No paid or external
-  provider may be called. Groq and OpenRouter integration is verified with LiteLLM's mocked
-  responses, without network access. Optional **live smoke tests** (pytest marker `live`) are
-  the only exception: they are excluded from every default run (`uv run pytest`) and from CI,
-  run only when explicitly selected with `-m live` and the needed credentials are set, call only
-  `billing: free` models, and skip, rather than fail, when credentials are missing.
+  provider may be called, and no test, marker, or fixture may bypass these safeguards
+  (constitution Principle VI). Groq and OpenRouter integration is verified with LiteLLM's mocked
+  responses, without network access. Checking real free-tier providers is a **manual** activity
+  outside the test suite: the standalone script `scripts/live_smoke.py`, run only by explicit
+  developer invocation (`--confirm-live`), never collected by pytest, and never run in CI/CD. It
+  uses only `billing: free` models through a client limited to free-only policies, reads keys
+  only from environment variables and never prints them, sends a few synthetic requests one at a
+  time, fails safely when credentials are missing, and reports the selected model, status, and
+  latency.
 - **NFR-011**: The application MUST emit structured, machine-parseable logs that include the
   request identifier on every request-scoped entry, and the client identifier on every entry
   after authentication. Writing logs to files or the console MUST NOT block the asynchronous

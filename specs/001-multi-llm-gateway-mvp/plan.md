@@ -340,15 +340,15 @@ The authoritative mapping is spec FR-009.2:
 | Contract | `tests/contract/` | Responses validated against the schemas in `contracts/openapi.yaml`. **SDK compatibility (SC-001a)**: the official `openai` Python SDK, with `http_client=httpx.AsyncClient(transport=ASGITransport(app))`, runs `chat.completions.create(model="auto")` and `models.list()`, and gets the SDK's standard exception class for each documented error status. |
 | Evaluation | `tests/eval/` + `tests/fixtures/classification_eval.yaml` | 80-request labeled dataset with a dev/holdout split (R19). Holdout overall accuracy ≥ 90% and per-class recall ≥ 80% (SC-004). 0 ineligible selections across 3 policy profiles (SC-005). The frozen holdout is protected by a SHA-256 manifest. |
 | Perf (opt-in) | `tests/perf/bench_overhead.py` (marker `perf`) | The R20 methodology: 1 Uvicorn worker, 20 mock models, 50 concurrent clients, 500 warm-up + 10,000 measured requests, 3 runs; median-run p95 of the middleware-finalized `overhead_ms` ≤ 50 ms on the reference hardware (SC-009). |
-| Live (opt-in) | `tests/live/test_live_providers.py` (marker `live`) | One tiny request per free-tier provider (Gemini, Groq, OpenRouter) through the gateway with `config/models.free.yaml`; skipped when the key is unset; never run by default or in CI (spec NFR-010, R18, R24). |
+| Manual (not a test) | `scripts/live_smoke.py`, run by hand with `--confirm-live` | Verifies real free-tier providers (Gemini, Groq, OpenRouter) through the in-process gateway with `config/models.free.yaml`: free models only, a client limited to free-only policies, a few synthetic requests one at a time, and keys never printed. Refuses when `CI` is set; pytest never collects it. Only its safety guards are unit-tested, offline (`tests/unit/test_live_smoke_guards.py`) (spec NFR-010, R18, R24). |
 | Manual review | Quickstart run (T082) | 10 sampled routing explanations reviewed by a person who doesn't read the code (SC-006). |
 
 An autouse fixture blocks non-loopback sockets and clears provider credential environment
-variables (R18). This applies to every test, including the SDK compatibility test, which stays
-in-process. Async tests use pytest-asyncio in auto mode. The default `uv run pytest` excludes
-`perf` and `live` and needs no credentials or paid providers (SC-010). Only tests marked `live`
-skip the network guard and credential clearing, and only when selected explicitly with
-`-m live`.
+variables (R18). This applies to every test without exception, including the SDK compatibility
+test, which stays in-process. Async tests use pytest-asyncio in auto mode. The default
+`uv run pytest` excludes `perf` and needs no credentials or paid providers (SC-010). No test
+marker or fixture bypasses the guard. Real-provider checks are only the manual script
+`scripts/live_smoke.py`, which isn't part of the suite or CI (constitution Principle VI).
 
 ## Dependency management
 
@@ -491,7 +491,9 @@ tests/
 ├── contract/                # incl. OpenAI SDK compatibility test (in-process)
 ├── eval/                    # SC-004/SC-005 evaluation
 ├── perf/                    # SC-009 benchmark (marker: perf)
-└── live/                    # optional free-tier smoke tests (marker: live; never run by default)
+└── unit/test_live_smoke_guards.py  # offline tests of the manual script's safety guards (A1)
+scripts/
+└── live_smoke.py            # MANUAL free-tier verification; not a test; never in CI (A1, R24)
 ```
 
 **Structure Decision**: a single project using the `src/` layout and one installable package,

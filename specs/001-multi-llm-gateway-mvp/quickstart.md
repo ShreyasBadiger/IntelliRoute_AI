@@ -124,8 +124,11 @@ be served by it. Real-provider checks are never part of the automated suite.
 4. Request a model explicitly, for example `"model":"groq-llama-fast"`. `intelliroute.provider`
    is `groq`. Every model in this file is free, and `general` is free-only, so no request can
    reach a paid model.
-5. Optional live smoke tests (never part of `uv run pytest`): `uv run pytest -m live`. Each test
-   is skipped when its key is unset.
+5. Optional manual check of your real free-tier keys (not part of `uv run pytest`, never run in
+   CI): `uv run python scripts/live_smoke.py --confirm-live`. It sends at most a few synthetic
+   requests, one at a time, only to `billing: free` models. It prints each model's status,
+   attempts, and latency, never your keys, and skips any provider whose key isn't set. Without
+   `--confirm-live`, or when the `CI` variable is set, it makes no call.
 
 Free-tier model identifiers, capabilities, and quotas change. If a request returns 502
 `provider_error`, check the provider's current catalog and your quota, then update

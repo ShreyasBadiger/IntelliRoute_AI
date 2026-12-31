@@ -132,7 +132,7 @@ requirements are *written*, not how the system behaves.
 - [x] CHK076 - Is "no automatic fallback from free to paid models" defined as a checkable rule (a startup check plus no runtime fallback), with explicit authorization defined, rather than left as a runtime heuristic? [Measurability, Spec §FR-010.5, §FR-006.4]
 - [x] CHK077 - Is the binding between a model's provider and its provider model string specified, so a credential can't be sent to a different vendor? [Security, Spec §FR-006.4]
 - [x] CHK078 - Are prices, availability, and rate limits explicitly excluded from hardcoding, with the reactive 429 / `Retry-After` path defined? [Clarity, Spec §FR-010.6, §FR-009.4]
-- [x] CHK079 - Are live provider tests defined as opt-in, excluded from default runs, and limited to free models, without weakening NFR-010 for the default suite? [Consistency, Spec §NFR-010]
+- [x] CHK079 - Are real-provider checks kept out of the automated test suite entirely (constitution Principle VI), with any manual verification defined as explicit, CI-excluded, free-model-only, and credential-safe? [Consistency, Spec §NFR-010, Constitution §VI]
 - [x] CHK080 - Is the data-use risk of free tiers documented, with a usage restriction? [Assumption, Spec §Dependencies]
 - [x] CHK081 - Do acceptance scenarios cover missing free-tier credentials, free-only routing when free models are unavailable, and invalid billing or prefix configuration? [Coverage, Spec §US4 scenarios 8–10]
 
@@ -326,3 +326,21 @@ providers).
 
 Still open, unchanged: CHK038, CHK046, CHK068. Total: 78 of 81 checked. Implementation-dependent
 verification of A1 happens in T084–T087 and T083, not here.
+
+## Review Pass 6 (A1 remediation: C1 Option A, F2, U6, G6, L4, L5)
+
+- **CHK079** reworded and re-verified. Following constitution Principle VI, real-provider checks
+  are removed from the test suite entirely: no `live` marker, no guard bypass, no `tests/live/`.
+  Manual verification is the standalone script `scripts/live_smoke.py`: explicit
+  `--confirm-live`, refuses under `CI`, free models only through a free-only client, keys never
+  printed, a few synthetic requests one at a time. Evidence: spec NFR-010 and its clarification,
+  research R18 and R24, plan §Testing strategy and §Project Structure, tasks T084 and T087,
+  quickstart §8 step 5.
+- **CHK081** re-verified: US4 scenario 9 now separates 503 `no_eligible_model` (authorized models
+  exist but none is available) from 503 `no_available_models` (no model in the registry is
+  available), matching FR-005.2 step 0 and the later steps.
+- **CHK078** re-verified: T083 now includes the review for hardcoded provider prices, quotas, and
+  rate limits (FR-010.6). Provider identifiers and protocol constants are allowed.
+
+The constitution is unchanged (v1.1.0). Total: 78 of 81 checked; CHK038, CHK046, and CHK068
+remain open and don't block implementation.

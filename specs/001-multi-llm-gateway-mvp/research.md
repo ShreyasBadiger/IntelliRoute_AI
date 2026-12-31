@@ -429,14 +429,13 @@ alternatives that were rejected.
   `pytest-socket` as a dependency. The OpenAI SDK compatibility test (SC-001a) passes an
   `httpx.AsyncClient(transport=ASGITransport(app))` as the SDK's `http_client`. Its traffic stays
   in-process and never reaches api.openai.com.
-- **Live smoke tests** (Amendment A1, spec NFR-010): tests under `tests/live/` carry the pytest
-  marker `live`. The default `addopts` excludes them (`-m 'not perf and not live'`), so
-  `uv run pytest` and CI never run them. For a test marked `live`, and only then, the autouse
-  network guard and credential clearing are skipped, so it can reach the provider with the
-  developer's own free-tier key. Each live test skips when its key is unset, uses
-  `config/models.free.yaml` (all `billing: free`), sends one tiny non-confidential prompt, and
-  asserts only the response shape and the selected model's provider, never the content.
-  Run with: `uv run pytest -m live`.
+- **No exceptions** (Amendment A1, constitution Principle VI, spec NFR-010; owner-approved
+  2026-12-31, analysis finding C1, Option A): every test, without exception, runs under the
+  network guard with credentials cleared. No test marker or fixture bypasses them. Real
+  free-tier providers are checked only by the **manual** script `scripts/live_smoke.py`
+  (research R24). It lives outside `tests/`, so pytest never collects it, and nothing in CI/CD
+  invokes it. Only its safety guards are unit-tested, offline and with the execution path
+  stubbed.
 
 ## R19. Classification evaluation dataset (SC-004)
 
@@ -617,8 +616,27 @@ alternatives that were rejected.
   - **Testing**: mocked tests use LiteLLM `mock_response=` or a patched `acompletion`, with no
     network: request shape (prefixed model string, `api_key` from the right variable,
     `num_retries=0`, `max_retries=0`), response normalization, 429 with `Retry-After`, 401 and 402
-    as permanent, and `credentials_missing` when the key is unset. Optional live smoke tests
-    follow R18.
+    as permanent, and `credentials_missing` when the key is unset. These, as client
+    `client-free-dev`, are the only automated verification of Groq and OpenRouter.
+  - **Manual verification script** `scripts/live_smoke.py` (not a test; R18):
+    - **Invocation**: only by explicit developer action, `uv run python scripts/live_smoke.py
+      --confirm-live`. Without the flag it does nothing (exit 2). It refuses to run when the `CI`
+      environment variable is set, and pytest never collects it.
+    - **Free models only, no paid fallback**: it loads `config/models.free.yaml` (overridable)
+      through `load_configuration`, builds the gateway in-process with an in-memory key whose
+      client holds only the file's `free_only_policies` (it refuses to run if there are none),
+      and requests only `billing: free`, available, non-mock models by explicit id. It aborts if
+      a response names a different or non-free model.
+    - **Credentials**: read only from each model's `api_key_env`; reported as `set` or
+      `missing`, never printed or logged. Missing keys mean `skipped`, and with nothing to call
+      it exits 2 without any provider request.
+    - **Small and rate-limit friendly**: one request per model, at most 3 by default (hard cap
+      5), sent one at a time with a pause of at least 1 s. There are no retries beyond the
+      gateway's bounded policy, and after a 429 the rest of that provider's models are skipped.
+    - **Synthetic input**: a fixed built-in prompt, `max_tokens` ≤ 16, and no `user` field.
+    - **Report**: model id, provider, HTTP status, status or error code, attempts, latency
+      (client-measured and `intelliroute.latency_ms`), and the request id. No response content
+      is printed. Exit 0 when everything succeeded, 1 on any failure.
 - **Rationale**: Portfolio development without paid subscriptions, using the abstraction the
   constitution mandates (Principle III), with no new dependency and no change to the routing
   core (NFR-006, NFR-014 check 4).
