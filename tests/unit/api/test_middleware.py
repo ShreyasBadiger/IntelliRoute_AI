@@ -22,7 +22,12 @@ from intelliroute.api.middleware import (
     new_request_id,
 )
 from intelliroute.domain.models import ClientContext
-from intelliroute.infrastructure.logging import JsonFormatter, RequestContextFilter, request_id_var
+from intelliroute.infrastructure.logging import (
+    JsonFormatter,
+    RequestContextFilter,
+    client_id_var,
+    request_id_var,
+)
 
 REQUEST_ID = re.compile(r"^req_[0-9A-HJKMNP-TV-Z]{26}$")
 LIMIT = 100
@@ -308,3 +313,65 @@ async def test_body_limit_still_produces_413_not_500(caplog: pytest.LogCaptureFi
 
 def test_state_keys_used_by_the_api_layer() -> None:
     assert (STATE_CLIENT, STATE_REQUESTED_MODEL) == ("client", "requested_model")
+
+
+# --- body limit after authentication (T088; research R21; Phase 7 readiness finding C1) -----------
+
+BODY_MARKER = b"z"
+
+
+async def echo_authenticated(request: Request) -> Response:
+    request.state.client = ClientContext(client_id="client-a", policies=frozenset({"general"}))
+    client_id_var.set("client-a")
+    body = await request.body()
+    return JSONResponse({"size": len(body)})
+
+
+def make_auth_client() -> httpx.AsyncClient:
+    app = Starlette(
+        routes=[
+            Route("/echo", echo, methods=["POST"]),
+            Route("/echo-auth", echo_authenticated, methods=["POST"]),
+        ]
+    )
+    app.add_middleware(RequestContextMiddleware, max_request_bytes=LIMIT, clock=FakeClock())
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
+
+
+async def oversized_chunks() -> Any:
+    for _ in range(10):
+        yield BODY_MARKER * 40
+
+
+async def test_streamed_413_after_authentication_emits_one_minimal_record(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    caplog.handler.addFilter(RequestContextFilter())
+    async with make_auth_client() as client:
+        response = await client.post("/echo-auth", content=oversized_chunks())
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "payload_too_large"
+    (record,) = events(caplog, "routing_decision")
+    assert record["status"] == "invalid_request"
+    assert record["client_id"] == "client-a"
+    assert record["requested_model"] == ""
+    assert record["attempts"] == 0
+    assert record["provider_execution_status"] == "not_executed"
+    assert record["request_id"] == response.headers["x-intelliroute-request-id"]
+    (rejected,) = events(caplog, "request_rejected")
+    assert rejected["client_id"] == "client-a"
+    assert "z" * 40 not in json.dumps(rejected)
+
+
+async def test_streamed_413_before_authentication_emits_no_record(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    caplog.handler.addFilter(RequestContextFilter())
+    async with make_auth_client() as client:
+        response = await client.post("/echo", content=oversized_chunks())
+    assert response.status_code == 413
+    assert events(caplog, "routing_decision") == []
+    (rejected,) = events(caplog, "request_rejected")
+    assert rejected.get("client_id") is None

@@ -148,8 +148,16 @@ class RequestContextMiddleware:
         except _BodyTooLargeError:
             self._log_rejected("body_exceeds_limit", declared)
             if not response_started:
-                await self._send_payload_too_large(send, request_id)
-            return
+                # A streamed body is read only after authentication, so an authenticated caller
+                # gets its one routing record here (research R21, Phase 7 finding C1).
+                client = state.get(STATE_CLIENT)
+                if isinstance(client, ClientContext):
+                    state[STATE_ROUTING_RECORD] = RoutingRecord.minimal(
+                        request_id, client.client_id, ExecutionStatus.INVALID_REQUEST
+                    )
+                else:
+                    state.pop(STATE_ROUTING_RECORD, None)
+                await self._send_payload_too_large(send_with_context, request_id)
         except Exception as exc:
             # Unexpected errors end here, inside the request context (research R20, finding H1):
             # only the exception class is logged, never its message or traceback.

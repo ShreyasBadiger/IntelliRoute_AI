@@ -27,6 +27,12 @@ client_id_var: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 
 DROP_REPORT_INTERVAL_S = 60.0
 DROP_REPORT_LOGGER = "intelliroute.logging"
+# Uvicorn's own loggers are routed into this pipeline; its per-request access log is disabled
+# (spec FR-007.5, research R14).
+SERVER_LOGGERS = ("uvicorn", "uvicorn.error")
+ACCESS_LOGGER = "uvicorn.access"
+
+LoggerState = tuple[list[logging.Handler], bool, bool]
 
 _STANDARD_ATTRS = frozenset(vars(logging.LogRecord("x", logging.INFO, "x", 0, "x", None, None))) | {
     "message",
@@ -133,6 +139,7 @@ class DropReportingQueueListener(QueueListener):
         self.source = source
         self.previous_root_handlers = previous_root_handlers
         self.previous_root_level = previous_root_level
+        self.previous_server_loggers: dict[str, LoggerState] = {}
         self._last_report: float | None = None
 
     @property
@@ -192,7 +199,31 @@ def configure_logging(
         root.removeHandler(existing)
     root.addHandler(queue_handler)
     root.setLevel(level.upper() if isinstance(level, str) else level)
+    listener.previous_server_loggers = _route_server_loggers()
     return listener
+
+
+def _route_server_loggers() -> dict[str, LoggerState]:
+    """Send Uvicorn's loggers through the root queue handler and silence its access log."""
+    previous: dict[str, LoggerState] = {}
+    for name in (*SERVER_LOGGERS, ACCESS_LOGGER):
+        logger = logging.getLogger(name)
+        previous[name] = (list(logger.handlers), logger.propagate, logger.disabled)
+        logger.handlers.clear()
+        if name == ACCESS_LOGGER:
+            logger.propagate = False
+            logger.disabled = True
+        else:
+            logger.propagate = True
+    return previous
+
+
+def _restore_server_loggers(previous: dict[str, LoggerState]) -> None:
+    for name, (handlers, propagate, disabled) in previous.items():
+        logger = logging.getLogger(name)
+        logger.handlers[:] = handlers
+        logger.propagate = propagate
+        logger.disabled = disabled
 
 
 def stop_logging(listener: DropReportingQueueListener) -> None:
@@ -207,3 +238,4 @@ def stop_logging(listener: DropReportingQueueListener) -> None:
     for previous in listener.previous_root_handlers:
         root.addHandler(previous)
     root.setLevel(listener.previous_root_level)
+    _restore_server_loggers(listener.previous_server_loggers)

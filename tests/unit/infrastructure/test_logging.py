@@ -171,3 +171,59 @@ def test_stop_logging_restores_previous_root_handlers() -> None:
     listener.start()
     stop_logging(listener)
     assert root.handlers == before
+
+
+# --- server loggers (T089; spec FR-007.5, research R14) ------------------------------------------
+
+
+@pytest.fixture
+def uvicorn_cli_loggers() -> Iterator[logging.Handler]:
+    """Uvicorn's default CLI logging: own console handlers, no propagation."""
+    console = logging.StreamHandler(io.StringIO())
+    saved = {}
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        logger = logging.getLogger(name)
+        saved[name] = (list(logger.handlers), logger.propagate, logger.disabled)
+        logger.handlers[:] = [console]
+        logger.propagate = name == "uvicorn.error"
+        logger.disabled = False
+    yield console
+    for name, (handlers, propagate, disabled) in saved.items():
+        logger = logging.getLogger(name)
+        logger.handlers[:] = handlers
+        logger.propagate = propagate
+        logger.disabled = disabled
+
+
+def test_uvicorn_loggers_write_json_through_the_queue(uvicorn_cli_loggers: logging.Handler) -> None:
+    output = RecordingHandler()
+    listener = configure_logging("INFO", queue_capacity=100, handler=output)
+    listener.start()
+    for name in ("uvicorn", "uvicorn.error"):
+        assert uvicorn_cli_loggers not in logging.getLogger(name).handlers
+        assert logging.getLogger(name).propagate
+    logging.getLogger("uvicorn.error").info("Application startup complete.")
+    logging.getLogger("uvicorn.access").info('127.0.0.1 - "POST /v1/chat/completions" 200')
+    stop_logging(listener)
+    events = output.events()
+    assert [e["event"] for e in events] == ["Application startup complete."]
+    assert events[0]["logger"] == "uvicorn.error"
+    assert output.thread_ids[0] != threading.get_ident()  # written off the calling thread
+    assert isinstance(uvicorn_cli_loggers, logging.StreamHandler)
+    assert uvicorn_cli_loggers.stream.getvalue() == ""  # type: ignore[attr-defined]
+
+
+def test_stop_logging_restores_uvicorn_loggers(uvicorn_cli_loggers: logging.Handler) -> None:
+    names = ("uvicorn", "uvicorn.error", "uvicorn.access")
+    # pytest also attaches its capture handlers to non-propagating loggers, so compare snapshots.
+    before = {n: list(logging.getLogger(n).handlers) for n in names}
+    listener = configure_logging("INFO", queue_capacity=10, handler=RecordingHandler())
+    listener.start()
+    assert logging.getLogger("uvicorn.access").disabled
+    stop_logging(listener)
+    for name in names:
+        logger = logging.getLogger(name)
+        assert logger.handlers == before[name]
+        assert uvicorn_cli_loggers in logger.handlers
+        assert not logger.disabled
+    assert not logging.getLogger("uvicorn").propagate

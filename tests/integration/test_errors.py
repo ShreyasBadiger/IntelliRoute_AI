@@ -279,8 +279,18 @@ async def test_oversized_body_is_413_for_declared_and_streamed_bodies(
         )
     for response in (declared, streamed):
         error(response, 413, "payload_too_large")
-    assert len(log_capture.find("request_rejected")) == 2
-    assert log_capture.find("routing_decision") == []
+    declared_rejection, streamed_rejection = log_capture.find("request_rejected")
+    assert declared_rejection.get("client_id") is None  # rejected before authentication
+    assert streamed_rejection["client_id"] == "client-general"  # counted after authentication
+    # T088 (finding C1): only the authenticated, streamed request gets a record.
+    (record,) = log_capture.find("routing_decision")
+    assert record["request_id"] == streamed.headers["x-intelliroute-request-id"]
+    assert record["status"] == "invalid_request"
+    assert record["client_id"] == "client-general"
+    assert record["requested_model"] == ""
+    assert record["attempts"] == 0
+    assert record["provider_execution_status"] == "not_executed"
+    assert_no_sensitive_output(log_capture.lines, ["x" * 1000])
 
 
 async def test_too_many_messages_is_400(app_factory: AppFactory) -> None:
