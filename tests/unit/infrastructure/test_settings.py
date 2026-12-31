@@ -32,16 +32,19 @@ def test_defaults() -> None:
     assert settings.log_level == "INFO"
     assert settings.host == "0.0.0.0"
     assert settings.port == 8000
+    assert settings.docs_enabled is True
 
 
 def test_values_are_read_from_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("INTELLIROUTE_CLIENTS_FILE", "config/clients.local.yaml")
     monkeypatch.setenv("INTELLIROUTE_RETRY_COUNT", "1")
     monkeypatch.setenv("INTELLIROUTE_MAX_IMAGES", "1")
+    monkeypatch.setenv("INTELLIROUTE_DOCS_ENABLED", "false")
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
     assert settings.clients_file == Path("config/clients.local.yaml")
     assert settings.retry_count == 1
     assert settings.max_images == 1
+    assert settings.docs_enabled is False
 
 
 @pytest.mark.parametrize("value", [-1, 3])

@@ -44,9 +44,14 @@ async def test_client_with_no_authorized_models_gets_an_empty_list(app: FastAPI)
 
 async def test_entries_include_availability_priorities_and_billing(app: FastAPI) -> None:
     entries = {m["id"]: m for m in await list_models(app, "client-general")}
+    created_values = {m["created"] for m in entries.values()}
+    assert len(created_values) == 1
+    (created,) = created_values
+    assert isinstance(created, int) and created > 0
     general = entries["mock-general"]
     assert general["object"] == "model"
     assert general["owned_by"] == "mock"
+    assert general["created"] == created
     ext = general["intelliroute"]
     assert isinstance(ext, dict)
     assert ext["available"] is True

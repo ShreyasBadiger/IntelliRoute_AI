@@ -1,0 +1,19 @@
+# Test-only benchmark clients (T076; research R20, spec FR-002.5).
+version: 1
+clients:
+  - client_id: bench-a
+    key_sha256: "515394414947f7787547582e1705f68695c9791a0c79b127cf85091ce0aa91cb"
+    enabled: true
+    policies: [policy-a]
+  - client_id: bench-b
+    key_sha256: "788e8a0248f028fbd527148a8dac0649244cd63e0d970b90addaf919295a5816"
+    enabled: true
+    policies: [policy-b]
+  - client_id: bench-c
+    key_sha256: "58ac730eb5debda73d7f9fbebb8fcfdbd231889b8ffd7cf4e7232b459f2a98f5"
+    enabled: true
+    policies: [policy-c]
+  - client_id: bench-d
+    key_sha256: "ff2ff2c28e93757e15ea21efe44ef22fb34a2b7d85c01f8cc93137933e21f263"
+    enabled: true
+    policies: [policy-d]

@@ -32,5 +32,6 @@ class Settings(BaseSettings):
     max_images: int = Field(default=0, ge=0)
     log_queue_capacity: int = Field(default=10_000, ge=1)
     log_level: str = "INFO"
+    docs_enabled: bool = True
     host: str = "0.0.0.0"
     port: int = 8000

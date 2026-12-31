@@ -795,14 +795,14 @@ package the app.
 
 ### Readiness remediation (run first; findings C1, C2, M1, M2, L1, L2)
 
-- [ ] T088 [US6] Emit one minimal routing record for an authenticated request rejected with 413 (constitution Principle V condition 2; spec FR-001.8, FR-007.1; research R21; data-model.md §1 note and `RoutingRecord`). In `src/intelliroute/api/middleware.py`'s body-limit handler, when the request state holds a `ClientContext`, set `RoutingRecord.minimal(request_id, client.client_id, ExecutionStatus.INVALID_REQUEST, "")` as the state's record and send the 413 envelope through `send_with_context`, so the record is finalized at response start and emitted once after the response. Without a `ClientContext`, behavior is unchanged: no record. Keep authentication before the body read, never read past the limit, and never buffer before authentication. Update the acceptance tests: in `tests/integration/test_errors.py`, the streamed-body case with a valid key now expects exactly one `routing_decision` with status `invalid_request`, `requested_model` `""`, `attempts` 0, and `provider_execution_status` `not_executed`, while the declared-length case still expects none. Add middleware unit cases for "client on state at 413" (one record) and "no client" (none), and assert that the post-authentication `request_rejected` event carries `client_id` and no body. Depends on T063.
-- [ ] T089 Add the application entry point and route server logging into the JSON pipeline (constitution Principles IV and V; spec NFR-011, NFR-013, FR-007.5; research R14):
+- [X] T088 [US6] Emit one minimal routing record for an authenticated request rejected with 413 (constitution Principle V condition 2; spec FR-001.8, FR-007.1; research R21; data-model.md §1 note and `RoutingRecord`). In `src/intelliroute/api/middleware.py`'s body-limit handler, when the request state holds a `ClientContext`, set `RoutingRecord.minimal(request_id, client.client_id, ExecutionStatus.INVALID_REQUEST, "")` as the state's record and send the 413 envelope through `send_with_context`, so the record is finalized at response start and emitted once after the response. Without a `ClientContext`, behavior is unchanged: no record. Keep authentication before the body read, never read past the limit, and never buffer before authentication. Update the acceptance tests: in `tests/integration/test_errors.py`, the streamed-body case with a valid key now expects exactly one `routing_decision` with status `invalid_request`, `requested_model` `""`, `attempts` 0, and `provider_execution_status` `not_executed`, while the declared-length case still expects none. Add middleware unit cases for "client on state at 413" (one record) and "no client" (none), and assert that the post-authentication `request_rejected` event carries `client_id` and no body. Depends on T063.
+- [X] T089 Add the application entry point and route server logging into the JSON pipeline (constitution Principles IV and V; spec NFR-011, NFR-013, FR-007.5; research R14):
   - `src/intelliroute/__main__.py`: `main()` reads `Settings` and calls `uvicorn.run("intelliroute.main:app", host=settings.host, port=settings.port, workers=1, access_log=False, log_config=None)`, called only under `if __name__ == "__main__":`;
   - `infrastructure/logging.py::configure_logging` also clears the handlers of the `uvicorn` and `uvicorn.error` loggers and sets `propagate=True` (the root queue handler then formats them as JSON), and `stop_logging` restores their previous state;
   - tests (no real server start): calling `main()` with `uvicorn.run` patched records exactly those arguments, including the configured host and port; after `configure_logging`, the `uvicorn` and `uvicorn.error` loggers have no handlers of their own and propagate, and a record logged to them reaches the capture handler as JSON; `stop_logging` restores them.
 
   Depends on T016, T027.
-- [ ] T090 Normalize framework 404/405 responses, add the documentation switch, and add `ModelInfo.created` (spec FR-001.5, FR-001.7, FR-002.1, FR-009.2; research R15; data-model.md §3.1 `Settings.docs_enabled`, §4 `ModelInfo`, `ErrorResponse`):
+- [X] T090 Normalize framework 404/405 responses, add the documentation switch, and add `ModelInfo.created` (spec FR-001.5, FR-001.7, FR-002.1, FR-009.2; research R15; data-model.md §3.1 `Settings.docs_enabled`, §4 `ModelInfo`, `ErrorResponse`):
   - in `api/errors.py`, register a handler for Starlette's `HTTPException` that returns the envelope with the original status (404 or 405), `code` `invalid_request`, a fixed message that doesn't echo the path, `param` null, and the original headers (keeping `Allow`). No record is produced;
   - add `docs_enabled: bool = True` (`INTELLIROUTE_DOCS_ENABLED`) to `Settings`; `create_app` passes `docs_url`, `redoc_url`, and `openapi_url` as `None` when it is false. Add the variable to `.env.example` (`INTELLIROUTE_DOCS_ENABLED=true`);
   - `ModelInfo.created`: the gateway's startup time in Unix seconds, captured once in the lifespan and identical for every entry;
@@ -812,9 +812,9 @@ package the app.
 
 ### Quality, documentation, and packaging
 
-- [ ] T073 Audit test coverage against the spec, and record the result in a **coverage matrix**, `specs/001-multi-llm-gateway-mvp/coverage-matrix.md` (Phase 7 finding M6): one row per criterion, listing the test files and test names that prove it, or "manual (T074/T082)" for criteria that can't be automated. The criteria are every acceptance scenario (US1–US6), every Edge Cases bullet, every FR-009.2 row (including 413, and 404/405 from T090), the four NFR-014 checks, NFR-011, FR-001.9, SC-001a, SC-002, SC-003, SC-005, SC-007, SC-008, and SC-010. Add a `# covers: …` comment only where a test's link to its criterion isn't obvious from its name or file; it isn't required on every test. Write the missing tests in the existing files under `tests/unit/`, `tests/integration/`, and `tests/contract/`, including (finding M3) a test that request-scoped log events emitted **after authentication** carry `client_id`: at least the `request_failed` event on the post-authentication 500 path and the post-authentication `request_rejected` event from T088. Such a test must fail if `require_client` is changed to a plain `def`. Outcome: no uncovered automatable acceptance criterion. Depends on T045, T062, T065–T067, T070–T072, T086, T088–T090.
-- [ ] T074 Validate error handling and authentication **manually**, against a running server (`uv run python -m intelliroute`), using quickstart scenarios S2, S8, S9, and S13–S21, **including S16b** (malformed JSON with no key, an invalid key, and a valid key: 401, 401, and 400 plus one `routing_decision` event, confirming authentication happens before JSON parsing, research R21). Also confirm that the server log has no plain-text access-log lines (spec FR-007.5). Fix any deviation from spec FR-001.8, FR-002, FR-007.5, and FR-009. The automated suites (`tests/integration/test_errors.py`, `tests/integration/test_auth.py`) are already audited by T073 and run by T075, so they aren't repeated here (analysis finding D1). Depends on T073.
-- [ ] T075 Run the formatting, lint, and test gates over `src/intelliroute/`, `tests/`, and `scripts/`:
+- [X] T073 Audit test coverage against the spec, and record the result in a **coverage matrix**, `specs/001-multi-llm-gateway-mvp/coverage-matrix.md` (Phase 7 finding M6): one row per criterion, listing the test files and test names that prove it, or "manual (T074/T082)" for criteria that can't be automated. The criteria are every acceptance scenario (US1–US6), every Edge Cases bullet, every FR-009.2 row (including 413, and 404/405 from T090), the four NFR-014 checks, NFR-011, FR-001.9, SC-001a, SC-002, SC-003, SC-005, SC-007, SC-008, and SC-010. Add a `# covers: …` comment only where a test's link to its criterion isn't obvious from its name or file; it isn't required on every test. Write the missing tests in the existing files under `tests/unit/`, `tests/integration/`, and `tests/contract/`, including (finding M3) a test that request-scoped log events emitted **after authentication** carry `client_id`: at least the `request_failed` event on the post-authentication 500 path and the post-authentication `request_rejected` event from T088. Such a test must fail if `require_client` is changed to a plain `def`. Outcome: no uncovered automatable acceptance criterion. Depends on T045, T062, T065–T067, T070–T072, T086, T088–T090.
+- [X] T074 Validate error handling and authentication **manually**, against a running server (`uv run python -m intelliroute`), using quickstart scenarios S2, S8, S9, and S13–S21, **including S16b** (malformed JSON with no key, an invalid key, and a valid key: 401, 401, and 400 plus one `routing_decision` event, confirming authentication happens before JSON parsing, research R21). Also confirm that the server log has no plain-text access-log lines (spec FR-007.5). Fix any deviation from spec FR-001.8, FR-002, FR-007.5, and FR-009. The automated suites (`tests/integration/test_errors.py`, `tests/integration/test_auth.py`) are already audited by T073 and run by T075, so they aren't repeated here (analysis finding D1). Depends on T073.
+- [X] T075 Run the formatting, lint, and test gates over `src/intelliroute/`, `tests/`, and `scripts/`:
   - `uv run ruff format .` (apply formatting), followed by `uv run ruff format --check .` (the plan.md quality gate; must report no changes);
   - `uv run ruff check .`;
   - `uv run mypy src` (strict);
@@ -822,7 +822,7 @@ package the app.
   - `uv run pytest` (the full default suite, including the integration suites from T074's scope; it never executes the manual script's real provider path).
 
   Fix every finding. Outcome: `ruff format --check`, `ruff check`, both mypy runs, and `pytest` all exit 0. Depends on T073, T076, T087 (the benchmark is a new file under `tests/`, so the gates must cover it).
-- [ ] T076 [P] Create the performance benchmark (research R20 "Decision (benchmark)", SC-009; Phase 7 findings H2, H4):
+- [X] T076 [P] Create the performance benchmark (research R20 "Decision (benchmark)", SC-009; Phase 7 findings H2, H4):
   - `tests/fixtures/models.bench.yaml`: 20 `echo` mock models with 0 ms latency, across 4 policies, with enough capabilities (`vision`, `tool_calling`, `structured_output`, `advanced_reasoning`) that every evaluation-dataset entry can be routed;
   - `tests/fixtures/clients.bench.yaml`: one test-only key per policy, using exactly the bench registry's policies (test-only keys are allowed under `tests/fixtures/`, spec FR-002.5);
   - `tests/perf/test_bench_overhead.py` (marker `perf`; the `test_` prefix lets `uv run pytest -m perf` collect it):
@@ -833,14 +833,14 @@ package the app.
     - assert the median-run p95 ≤ 50 ms **only when `IR_BENCH_REFERENCE=1`** declares the reference hardware; otherwise the result is diagnostic (printed, never asserted). The integrity checks always apply.
 
   Depends on T064, T071 (which verifies that `overhead_ms` is finalized correctly), and T089 (the entry point).
-- [ ] T077 [P] Create a multi-stage `Dockerfile` and a `.dockerignore` (NFR-001, NFR-013; research R17 "Container packaging"; plan.md §Dependency management; Phase 7 findings H1, M5, M7):
+- [X] T077 [P] Create a multi-stage `Dockerfile` and a `.dockerignore` (NFR-001, NFR-013; research R17 "Container packaging"; plan.md §Dependency management; Phase 7 findings H1, M5, M7):
   - **builder**: `python:3.11-slim` with the `uv` binary copied in; `uv sync --frozen --no-dev --no-editable` into `/app/.venv` using that Python 3.11. `README.md` is part of the build context, because `pyproject.toml` declares it as the package readme;
   - **test** (target `test`): the same base with the dev group (`uv sync --frozen`) and the `tests/` directory; its command is `uv run pytest`, which verifies Python 3.11 compatibility under the usual offline guard (spec NFR-001);
   - **runtime**: `python:3.11-slim`, copies only `/app/.venv`, runs as a non-root user, `ENTRYPOINT ["python", "-m", "intelliroute"]` (T089), and a `HEALTHCHECK` that requests `GET /health` with Python's standard library. `config/` is mounted read-only at runtime, and the image contains no clients file;
   - **`.dockerignore`**: excludes `.env`, `.venv`, `proj_venv`, `specs`, `scripts/` (manual development verification scripts such as `scripts/live_smoke.py` never enter the build context or image), and `config/clients*.yaml` except the example. `tests/` is excluded from the runtime image (only the `test` target copies it).
 
   Depends on T064, T078 (`README.md` must be committed before packaging), and T089.
-- [ ] T078 [P] Rewrite `README.md`, and commit it before T077 (Phase 7 finding H1). It is currently an empty, untracked file, and `pyproject.toml` declares it as the package readme, so a clean checkout can't build without it. Cover:
+- [X] T078 [P] Rewrite `README.md`, and commit it before T077 (Phase 7 finding H1). It is currently an empty, untracked file, and `pyproject.toml` declares it as the package readme, so a clean checkout can't build without it. Cover:
   - what IntelliRoute does;
   - prerequisites;
   - install (`uv sync`; this repository's developers set `UV_PROJECT_ENVIRONMENT=proj_venv` instead of using the default `.venv`), configure (`.env.example`, `config/`, and generating a local API key with at least 128 bits, since no usable key is shipped), run (`uv run python -m intelliroute`), test (`uv run pytest`, eval, perf), and Docker;
@@ -849,7 +849,7 @@ package the app.
   - links to `docs/`, `docs/learning/`, and the spec folder; that CI is optional and not part of the MVP (research R17).
 
   Depends on T064, T089.
-- [ ] T079 [P] Write `docs/api.md`. Document:
+- [X] T079 [P] Write `docs/api.md`. Document:
   - the endpoints and the request parameter set (FR-001.6);
   - the request limits (FR-001.8: 413 for the body, 400 for messages and images; images are off by default);
   - the `user` field policy (forwarded, never logged or echoed; FR-001.9);
@@ -866,7 +866,7 @@ package the app.
   - examples for auto routing, explicit models, structured output, and tools.
 
   Link `specs/001-multi-llm-gateway-mvp/contracts/openapi.yaml` as the authoritative contract. Depends on T064, T090.
-- [ ] T080 [P] Write `docs/configuration.md`. Document:
+- [X] T080 [P] Write `docs/configuration.md`. Document:
   - every environment variable, including retry, backoff, deadline, the request limits, `INTELLIROUTE_HOST`/`INTELLIROUTE_PORT` (used by `python -m intelliroute`), and `INTELLIROUTE_DOCS_ENABLED`;
   - how to start the gateway (`uv run python -m intelliroute`; `uvicorn … --reload --no-access-log` for auto-reload) and the logging behavior: JSON only, no access log (spec FR-007.5);
   - the `models.yaml`/`routing.yaml`/`clients.yaml` structure (linking contracts/configuration.md);
@@ -877,7 +877,7 @@ package the app.
   - (A1) how to develop without paid subscriptions using `config/models.free.yaml`: getting free-tier keys for Gemini (AI Studio), GroqCloud, and OpenRouter; the `billing` label and `free_only_policies`; that identifiers, capabilities, and quotas must be checked against each provider's current documentation; that free tiers are for non-confidential data only; and how to run the manual verification script (`uv run python scripts/live_smoke.py --confirm-live`, never part of the test suite or CI).
 
   Make sure `.env.example` and `config/*.yaml` match it. Depends on T024, T085, T089, T090.
-- [ ] T081 [P] Write `docs/architecture.md`. Cover:
+- [X] T081 [P] Write `docs/architecture.md`. Cover:
   - the layers and the dependency rule, including API-to-domain conversion in `api/mappers.py`, and how `tests/unit/test_layering.py` enforces it;
   - the routing workflow and eligibility steps 0–5;
   - the single retry mechanism with backoff and deadline;
@@ -887,7 +887,7 @@ package the app.
   Depends on T064.
 
   Link the existing learning guides in `docs/learning/` (especially `02-system-architecture.md`, `04-request-lifecycle.md`, and `05-technical-decisions.md`) for depth, instead of duplicating them; `docs/architecture.md` stays a concise reference (Phase 7 finding L7).
-- [ ] T087 [P] Write the standalone **manual** verification script `scripts/live_smoke.py` (spec NFR-010; research R18, R24). It is not a test: it lives outside `tests/`, so pytest never collects it, and nothing in CI/CD invokes it. Behavior:
+- [X] T087 [P] Write the standalone **manual** verification script `scripts/live_smoke.py` (spec NFR-010; research R18, R24). It is not a test: it lives outside `tests/`, so pytest never collects it, and nothing in CI/CD invokes it. Behavior:
   1. **Explicit invocation only**: run as `uv run python scripts/live_smoke.py --confirm-live`. Without `--confirm-live` it prints what it would do and exits with code 2, making no provider call.
   2. **Never in CI**: if the `CI` environment variable is set to any non-empty value, it refuses to run (exit code 2), even with `--confirm-live`.
   3. **Free-tier models only, no paid fallback**: it loads `config/models.free.yaml` (overridable with `--models-file`) through the gateway's own `load_configuration`, and it refuses to run (exit code 2) if the file declares no `free_only_policies`. It builds the app in-process with a temporary clients file containing a single key generated in memory and granted **only** the file's free-only policies, so routing itself guarantees that no paid model can be selected. It sends **explicit** requests only to models that are `billing: free`, `available`, and non-mock. After each response it checks that the selected model equals the requested one and is free, and aborts at once if not.

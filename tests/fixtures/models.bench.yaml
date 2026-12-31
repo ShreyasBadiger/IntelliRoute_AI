@@ -1,0 +1,186 @@
+# Benchmark registry (T076; research R20, spec SC-009):
+# 20 echo mock models (0 ms latency) across 4 policies, covering every dataset capability.
+version: 1
+policies: [policy-a, policy-b, policy-c, policy-d]
+
+models:
+  - id: bench-a-01
+    provider: mock
+    provider_model: mock/bench-a-01
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.10", output_per_mtok: "0.20" }
+    priorities: { simple: 100, moderate: 100, complex_reasoning: 100, structured_extraction: 100 }
+    allowed_policies: [policy-a]
+    mock: { behavior: echo }
+  - id: bench-a-02
+    provider: mock
+    provider_model: mock/bench-a-02
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.20", output_per_mtok: "0.40" }
+    priorities: { simple: 90, moderate: 90, complex_reasoning: 90, structured_extraction: 90 }
+    allowed_policies: [policy-a]
+    mock: { behavior: echo }
+  - id: bench-a-03
+    provider: mock
+    provider_model: mock/bench-a-03
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.30", output_per_mtok: "0.60" }
+    priorities: { simple: 80, moderate: 80, complex_reasoning: 80, structured_extraction: 80 }
+    allowed_policies: [policy-a]
+    mock: { behavior: echo }
+  - id: bench-a-04
+    provider: mock
+    provider_model: mock/bench-a-04
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.40", output_per_mtok: "0.80" }
+    priorities: { simple: 70, moderate: 70, complex_reasoning: 70, structured_extraction: 70 }
+    allowed_policies: [policy-a]
+    mock: { behavior: echo }
+  - id: bench-a-05
+    provider: mock
+    provider_model: mock/bench-a-05
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.50", output_per_mtok: "1.00" }
+    priorities: { simple: 60, moderate: 60, complex_reasoning: 60, structured_extraction: 60 }
+    allowed_policies: [policy-a]
+    mock: { behavior: echo }
+  - id: bench-b-01
+    provider: mock
+    provider_model: mock/bench-b-01
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.10", output_per_mtok: "0.20" }
+    priorities: { simple: 100, moderate: 100, complex_reasoning: 100, structured_extraction: 100 }
+    allowed_policies: [policy-b]
+    mock: { behavior: echo }
+  - id: bench-b-02
+    provider: mock
+    provider_model: mock/bench-b-02
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.20", output_per_mtok: "0.40" }
+    priorities: { simple: 90, moderate: 90, complex_reasoning: 90, structured_extraction: 90 }
+    allowed_policies: [policy-b]
+    mock: { behavior: echo }
+  - id: bench-b-03
+    provider: mock
+    provider_model: mock/bench-b-03
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.30", output_per_mtok: "0.60" }
+    priorities: { simple: 80, moderate: 80, complex_reasoning: 80, structured_extraction: 80 }
+    allowed_policies: [policy-b]
+    mock: { behavior: echo }
+  - id: bench-b-04
+    provider: mock
+    provider_model: mock/bench-b-04
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.40", output_per_mtok: "0.80" }
+    priorities: { simple: 70, moderate: 70, complex_reasoning: 70, structured_extraction: 70 }
+    allowed_policies: [policy-b]
+    mock: { behavior: echo }
+  - id: bench-b-05
+    provider: mock
+    provider_model: mock/bench-b-05
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.50", output_per_mtok: "1.00" }
+    priorities: { simple: 60, moderate: 60, complex_reasoning: 60, structured_extraction: 60 }
+    allowed_policies: [policy-b]
+    mock: { behavior: echo }
+  - id: bench-c-01
+    provider: mock
+    provider_model: mock/bench-c-01
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.10", output_per_mtok: "0.20" }
+    priorities: { simple: 100, moderate: 100, complex_reasoning: 100, structured_extraction: 100 }
+    allowed_policies: [policy-c]
+    mock: { behavior: echo }
+  - id: bench-c-02
+    provider: mock
+    provider_model: mock/bench-c-02
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.20", output_per_mtok: "0.40" }
+    priorities: { simple: 90, moderate: 90, complex_reasoning: 90, structured_extraction: 90 }
+    allowed_policies: [policy-c]
+    mock: { behavior: echo }
+  - id: bench-c-03
+    provider: mock
+    provider_model: mock/bench-c-03
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.30", output_per_mtok: "0.60" }
+    priorities: { simple: 80, moderate: 80, complex_reasoning: 80, structured_extraction: 80 }
+    allowed_policies: [policy-c]
+    mock: { behavior: echo }
+  - id: bench-c-04
+    provider: mock
+    provider_model: mock/bench-c-04
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.40", output_per_mtok: "0.80" }
+    priorities: { simple: 70, moderate: 70, complex_reasoning: 70, structured_extraction: 70 }
+    allowed_policies: [policy-c]
+    mock: { behavior: echo }
+  - id: bench-c-05
+    provider: mock
+    provider_model: mock/bench-c-05
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.50", output_per_mtok: "1.00" }
+    priorities: { simple: 60, moderate: 60, complex_reasoning: 60, structured_extraction: 60 }
+    allowed_policies: [policy-c]
+    mock: { behavior: echo }
+  - id: bench-d-01
+    provider: mock
+    provider_model: mock/bench-d-01
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.10", output_per_mtok: "0.20" }
+    priorities: { simple: 100, moderate: 100, complex_reasoning: 100, structured_extraction: 100 }
+    allowed_policies: [policy-d]
+    mock: { behavior: echo }
+  - id: bench-d-02
+    provider: mock
+    provider_model: mock/bench-d-02
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.20", output_per_mtok: "0.40" }
+    priorities: { simple: 90, moderate: 90, complex_reasoning: 90, structured_extraction: 90 }
+    allowed_policies: [policy-d]
+    mock: { behavior: echo }
+  - id: bench-d-03
+    provider: mock
+    provider_model: mock/bench-d-03
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.30", output_per_mtok: "0.60" }
+    priorities: { simple: 80, moderate: 80, complex_reasoning: 80, structured_extraction: 80 }
+    allowed_policies: [policy-d]
+    mock: { behavior: echo }
+  - id: bench-d-04
+    provider: mock
+    provider_model: mock/bench-d-04
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.40", output_per_mtok: "0.80" }
+    priorities: { simple: 70, moderate: 70, complex_reasoning: 70, structured_extraction: 70 }
+    allowed_policies: [policy-d]
+    mock: { behavior: echo }
+  - id: bench-d-05
+    provider: mock
+    provider_model: mock/bench-d-05
+    capabilities: [chat, vision, tool_calling, structured_output, advanced_reasoning, long_context]
+    context_window: 200000
+    pricing: { input_per_mtok: "0.50", output_per_mtok: "1.00" }
+    priorities: { simple: 60, moderate: 60, complex_reasoning: 60, structured_extraction: 60 }
+    allowed_policies: [policy-d]
+    mock: { behavior: echo }

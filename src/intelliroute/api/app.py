@@ -6,6 +6,7 @@ This is the only module that reads `Settings`; it passes plain values inward.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -66,13 +67,24 @@ def create_app(
             app.state.limits = RequestLimits(resolved.max_messages, resolved.max_images)
             app.state.total_deadline_s = resolved.total_deadline_s
             app.state.clock = clock
+            app.state.started_at = int(time.time())
             yield
         finally:
             stop_logging(listener)
 
     # One clock for request timing and retry deadlines (research R20, finding L6).
     clock = SystemClock()
-    app = FastAPI(title="IntelliRoute AI", version=__version__, lifespan=lifespan)
+    docs_url = "/docs" if resolved.docs_enabled else None
+    redoc_url = "/redoc" if resolved.docs_enabled else None
+    openapi_url = "/openapi.json" if resolved.docs_enabled else None
+    app = FastAPI(
+        title="IntelliRoute AI",
+        version=__version__,
+        lifespan=lifespan,
+        docs_url=docs_url,
+        redoc_url=redoc_url,
+        openapi_url=openapi_url,
+    )
     app.add_middleware(
         RequestContextMiddleware,
         max_request_bytes=resolved.max_request_bytes,

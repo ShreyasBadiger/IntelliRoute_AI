@@ -32,4 +32,5 @@ async def list_models(
             ExecutionStatus.SUCCESS,
         ),
     )
-    return ModelList(data=[ModelInfo.from_definition(m) for m in models])
+    created = int(request.app.state.started_at)
+    return ModelList(data=[ModelInfo.from_definition(m, created) for m in models])

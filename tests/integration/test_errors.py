@@ -349,6 +349,7 @@ async def test_unexpected_exception_after_authentication_is_a_sanitized_500(
     assert record["requested_model"] == "auto"
     (failed,) = log_capture.find("request_failed")
     assert failed["error_class"] == "RuntimeError"
+    assert failed["client_id"] == "client-general"  # M3: fails if require_client is sync def
     assert_no_sensitive_output(log_capture.lines, [PROMPT_MARKER, USER_MARKER])
 
 
@@ -364,7 +365,8 @@ async def test_unexpected_exception_before_authentication_has_no_record(
     app.state.key_store = BrokenStore()
     error(await post(app, private_chat()), 500, "internal_error")
     assert log_capture.find("routing_decision") == []
-    assert len(log_capture.find("request_failed")) == 1
+    (failed,) = log_capture.find("request_failed")
+    assert failed.get("client_id") is None
 
 
 async def test_no_body_ever_echoes_prompt_or_user_markers(
@@ -380,3 +382,48 @@ async def test_no_body_ever_echoes_prompt_or_user_markers(
         [r.text for r in responses] + [str(dict(r.headers)) for r in responses] + log_capture.lines,
         [PROMPT_MARKER, USER_MARKER],
     )
+
+
+# --- framework 404/405 and docs switch (T090) -----------------------------------------------------
+
+
+async def test_unknown_path_is_normalized_404_without_echoing_path(
+    app_factory: AppFactory, log_capture: LogCapture
+) -> None:
+    app = await app_factory()
+    async with http_client(app) as http:
+        response = await http.get("/v1/nope")
+    body = error(response, 404, "invalid_request")
+    assert body["param"] is None
+    assert "nope" not in body["message"]
+    assert log_capture.find("routing_decision") == []
+
+
+async def test_wrong_method_is_normalized_405_keeping_allow_header(
+    app_factory: AppFactory, log_capture: LogCapture
+) -> None:
+    app = await app_factory()
+    async with http_client(app) as http:
+        response = await http.get(CHAT, headers=auth("client-general"))
+    body = error(response, 405, "invalid_request")
+    assert body["param"] is None
+    assert "POST" in response.headers.get("allow", "")
+    assert log_capture.find("routing_decision") == []
+
+
+async def test_docs_endpoints_enabled_by_default_and_disabled_by_setting(
+    app_factory: AppFactory, log_capture: LogCapture
+) -> None:
+    default_app = await app_factory()
+    async with http_client(default_app) as http:
+        assert (await http.get("/docs")).status_code == 200
+        assert (await http.get("/openapi.json")).status_code == 200
+
+    disabled_app = await app_factory(docs_enabled=False)
+    async with http_client(disabled_app) as http:
+        docs = await http.get("/docs")
+        openapi = await http.get("/openapi.json")
+    for response in (docs, openapi):
+        body = error(response, 404, "invalid_request")
+        assert body["param"] is None
+    assert log_capture.find("routing_decision") == []

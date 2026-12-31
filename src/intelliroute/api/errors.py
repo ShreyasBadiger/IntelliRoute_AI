@@ -15,6 +15,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from intelliroute.api.middleware import (
     STATE_CLIENT,
@@ -180,12 +181,27 @@ async def _chat_failed(request: Request, exc: Exception) -> JSONResponse:
     return error_response(request, status, code, message, param, exc.record.headers())
 
 
+_HTTP_MESSAGES = {
+    404: "The requested endpoint was not found.",
+    405: "Method not allowed for this endpoint.",
+}
+
+
+async def _http_exception(request: Request, exc: Exception) -> JSONResponse:
+    """Framework 404/405 responses in the standard envelope, without echoing the path (T090)."""
+    assert isinstance(exc, StarletteHTTPException)
+    message = _HTTP_MESSAGES.get(exc.status_code, "The request could not be completed.")
+    headers = dict(exc.headers) if exc.headers else None
+    return error_response(request, exc.status_code, "invalid_request", message, None, headers)
+
+
 def register_error_handlers(app: FastAPI) -> None:
     handlers: dict[type[Exception], Any] = {
         AuthenticationFailed: _authentication_failed,
         InvalidRequestError: _invalid_request,
         RequestValidationError: _request_validation_failed,
         ChatFailed: _chat_failed,
+        StarletteHTTPException: _http_exception,
     }
     for exc_type, handler in handlers.items():
         app.add_exception_handler(exc_type, handler)

@@ -30,13 +30,15 @@ class ModelExtension(BaseModel):
 class ModelInfo(BaseModel):
     id: str
     object: Literal["model"] = "model"
+    created: int
     owned_by: str
     intelliroute: ModelExtension
 
     @classmethod
-    def from_definition(cls, model: ModelDefinition) -> ModelInfo:
+    def from_definition(cls, model: ModelDefinition, created: int) -> ModelInfo:
         return cls(
             id=model.model_id,
+            created=created,
             owned_by=model.provider.value,
             intelliroute=ModelExtension(
                 provider=model.provider.value,

@@ -42,6 +42,8 @@ async def test_chat_completion_and_model_list(sdk: openai.AsyncOpenAI) -> None:
     assert completion.usage is not None and completion.usage.total_tokens > 0
     models = await sdk.models.list()
     assert "mock-general" in [m.id for m in models.data]
+    assert all(isinstance(m.created, int) and m.created > 0 for m in models.data)
+    assert len({m.created for m in models.data}) == 1
 
 
 async def test_status_codes_raise_the_standard_sdk_exceptions(

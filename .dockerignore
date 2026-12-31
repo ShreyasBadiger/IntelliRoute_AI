@@ -1,0 +1,29 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+config/clients*.yaml
+!config/clients.example.yaml
+
+# Virtual environments and caches
+.venv
+venv/
+proj_venv/
+__pycache__/
+*.py[oc]
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Dev/spec/manual files excluded from container context
+.git
+.github
+.specify
+specs/
+!specs/001-multi-llm-gateway-mvp/
+specs/001-multi-llm-gateway-mvp/*
+!specs/001-multi-llm-gateway-mvp/contracts/
+specs/001-multi-llm-gateway-mvp/contracts/*
+!specs/001-multi-llm-gateway-mvp/contracts/openapi.yaml
+docs/
+scripts/
