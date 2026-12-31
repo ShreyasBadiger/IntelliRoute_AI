@@ -1,0 +1,54 @@
+[project]
+name = "intelliroute"
+version = "0.1.0"
+description = "IntelliRoute AI: an intelligent multi-LLM gateway that routes OpenAI-compatible chat requests to the most appropriate configured model."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.170.8",
+    "litellm>=1.116.0,<1.117",
+    "pydantic>=2",
+    "pydantic-settings>=2.16.4",
+    "pyyaml>=6.0.5",
+    "uvicorn[standard]>=0.58.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "intelliroute"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "mypy>=2.5.0",
+    "openai>=3.77.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.8",
+    "types-pyyaml>=6.0.12.20261230",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+extend-exclude = ["proj_venv", ".specify", ".github"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src/intelliroute"]
+mypy_path = "src"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["perf: SC-009 routing-overhead benchmark; run explicitly with -m perf"]
+addopts = "-m 'not perf'"

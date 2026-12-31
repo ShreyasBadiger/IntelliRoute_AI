@@ -76,24 +76,24 @@ implementation.
 **Purpose**: Turn the `uv init` scaffold into the planned project, with tooling and test
 safeguards.
 
-- [ ] T001 Replace the `uv init` scaffold. In `pyproject.toml`, set `name = "intelliroute"`, `requires-python = ">=3.11"`, the description, and the `uv_build` module name `intelliroute`, and remove the `proj` script entry. Set `.python-version` to `3.11`. Delete `src/proj/__init__.py`. Outcome: `uv sync` succeeds on Python 3.11 (NFR-001, NFR-012).
-- [ ] T002 Add dependencies with uv (research R17): runtime `uv add fastapi "uvicorn[standard]" "pydantic>=2" pydantic-settings litellm pyyaml`, with an upper bound on LiteLLM's minor version; dev `uv add --dev pytest pytest-asyncio httpx ruff mypy types-PyYAML openai`. Commit the generated `uv.lock`. Outcome: `uv sync --frozen` reproduces the environment. Files: `pyproject.toml`, `uv.lock`. Depends on T001.
-- [ ] T003 Configure tooling in `pyproject.toml`:
+- [X] T001 Replace the `uv init` scaffold. In `pyproject.toml`, set `name = "intelliroute"`, `requires-python = ">=3.11"`, the description, and the `uv_build` module name `intelliroute`, and remove the `proj` script entry. Set `.python-version` to `3.11`. Delete `src/proj/__init__.py`. Outcome: `uv sync` succeeds on Python 3.11 (NFR-001, NFR-012).
+- [X] T002 Add dependencies with uv (research R17): runtime `uv add fastapi "uvicorn[standard]" "pydantic>=2" pydantic-settings litellm pyyaml`, with an upper bound on LiteLLM's minor version; dev `uv add --dev pytest pytest-asyncio httpx ruff mypy types-PyYAML openai`. Commit the generated `uv.lock`. Outcome: `uv sync --frozen` reproduces the environment. Files: `pyproject.toml`, `uv.lock`. Depends on T001.
+- [X] T003 Configure tooling in `pyproject.toml`:
   - ruff: lint and format, line length 100, target py311.
   - mypy: strict for `src/intelliroute`, with the PyYAML stubs.
   - pytest: `testpaths = ["tests"]`, `asyncio_mode = "auto"`, a registered `perf` marker, and default `addopts = "-m 'not perf'"`.
 
   Outcome: `uv run ruff check .`, `uv run mypy src`, and `uv run pytest` all run (with no tests yet). Depends on T002.
-- [ ] T004 Create the package and test skeleton from plan.md §Project Structure, with empty `__init__.py` files:
+- [X] T004 Create the package and test skeleton from plan.md §Project Structure, with empty `__init__.py` files:
   - `src/intelliroute/__init__.py` (with `__version__`);
   - `src/intelliroute/{api,api/routes,api/schemas,application,domain,infrastructure,infrastructure/config,infrastructure/security,infrastructure/llm}/__init__.py`;
   - test directories `tests/{support,unit/domain,unit/application,unit/infrastructure,unit/api,integration,contract,eval,perf,fixtures}`;
   - an empty `docs/` directory, for T079–T081.
 
   Depends on T001.
-- [ ] T005 [P] Update `.gitignore` to ignore `.env`, `config/clients*.yaml` except `!config/clients.example.yaml`, `.venv`, `.mypy_cache`, `.ruff_cache`, and `.pytest_cache`. Create `.env.example` with every variable from contracts/configuration.md §4: the `INTELLIROUTE_*` defaults (including `INTELLIROUTE_RETRY_COUNT=2`, `INTELLIROUTE_RETRY_BACKOFF_BASE_S=0.5`, `INTELLIROUTE_TOTAL_DEADLINE_S=60`, `INTELLIROUTE_MAX_REQUEST_BYTES=1048576`, `INTELLIROUTE_MAX_MESSAGES=256`, `INTELLIROUTE_MAX_IMAGES=0`, `INTELLIROUTE_LOG_QUEUE_CAPACITY=10000`), plus `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` left empty. Outcome: `git status` never shows `.env` or a real clients file (NFR-008).
-- [ ] T006 [P] Create `tests/conftest.py` with an autouse fixture (research R18). It patches `socket.socket.connect` to raise for any non-loopback address, and it unsets `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, and every `INTELLIROUTE_*` variable. Add `tests/unit/test_network_guard.py`, which proves that a connection to a public IP raises and loopback is allowed. Outcome: SC-010 and NFR-010 are enforced for the whole suite. Depends on T004.
-- [ ] T007 [P] Create `tests/unit/test_layering.py`. It walks the modules under `src/intelliroute/` with `ast` and asserts the plan.md §Architecture dependency rule:
+- [X] T005 [P] Update `.gitignore` to ignore `.env`, `config/clients*.yaml` except `!config/clients.example.yaml`, `.venv`, `.mypy_cache`, `.ruff_cache`, and `.pytest_cache`. Create `.env.example` with every variable from contracts/configuration.md §4: the `INTELLIROUTE_*` defaults (including `INTELLIROUTE_RETRY_COUNT=2`, `INTELLIROUTE_RETRY_BACKOFF_BASE_S=0.5`, `INTELLIROUTE_TOTAL_DEADLINE_S=60`, `INTELLIROUTE_MAX_REQUEST_BYTES=1048576`, `INTELLIROUTE_MAX_MESSAGES=256`, `INTELLIROUTE_MAX_IMAGES=0`, `INTELLIROUTE_LOG_QUEUE_CAPACITY=10000`), plus `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` left empty. Outcome: `git status` never shows `.env` or a real clients file (NFR-008).
+- [X] T006 [P] Create `tests/conftest.py` with an autouse fixture (research R18). It patches `socket.socket.connect` to raise for any non-loopback address, and it unsets `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, and every `INTELLIROUTE_*` variable. Add `tests/unit/test_network_guard.py`, which proves that a connection to a public IP raises and loopback is allowed. Outcome: SC-010 and NFR-010 are enforced for the whole suite. Depends on T004.
+- [X] T007 [P] Create `tests/unit/test_layering.py`. It walks the modules under `src/intelliroute/` with `ast` and asserts the plan.md §Architecture dependency rule:
   - `domain` imports only the standard library and `intelliroute.domain`, and explicitly not `intelliroute.api`, `intelliroute.application`, or `intelliroute.infrastructure`;
   - `application` imports only the standard library, `intelliroute.domain`, and `intelliroute.application`, and explicitly not `intelliroute.api`, `intelliroute.infrastructure`, `fastapi`, `starlette`, `pydantic`, `pydantic_settings`, or `litellm`;
   - only `infrastructure/llm` imports `litellm`;

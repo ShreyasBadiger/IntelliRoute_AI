@@ -8,3 +8,17 @@ wheels/
 
 # Virtual environments
 .venv
+venv/
+proj_venv/
+
+# Tool caches
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Local secrets and client keys (NFR-008): never commit them
+.env
+.env.*
+!.env.example
+config/clients*.yaml
+!config/clients.example.yaml
