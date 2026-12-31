@@ -11,11 +11,15 @@ We are building a single-process FastAPI application, structured as a modular mo
 layers: api, application, domain, and infrastructure. It exposes an OpenAI-compatible
 `POST /v1/chat/completions`. For each request it does the following:
 
-1. Authenticates the caller by comparing the SHA-256 hash of its API key against the configured
+1. The request middleware assigns a request id, starts the latency clock, and rejects bodies over
+   the configured size limit with 413, before parsing or authentication.
+2. Authenticates the caller by comparing the SHA-256 hash of its API key against the configured
    hashes, in constant time.
-2. Classifies the request with deterministic rules.
-3. Works out which model capabilities the request needs.
-4. Runs the fixed eligibility steps from spec FR-005.2:
+3. Validates the request in the API layer, enforces the configurable message and image limits,
+   and converts it into plain domain objects (`RoutingRequest`, `ProviderRequest`).
+4. Classifies the request with deterministic rules.
+5. Works out which model capabilities the request needs.
+6. Runs the fixed eligibility steps from spec FR-005.2:
    - step 0: at least one model is available anywhere in the registry;
    - step 1: authorization (the caller's policies);
    - step 2: capability, checked over the authorized, configured models;
@@ -23,18 +27,27 @@ layers: api, application, domain, and infrastructure. It exposes an OpenAI-compa
 
    The step at which no candidates remain decides the error: 503 `no_available_models`,
    404/403, 422, or 503 `no_eligible_model`.
-5. Ranks the remaining models by `(-priority, estimated cost, model id)`. This is a total order
+7. Ranks the remaining models by `(-priority, estimated cost, model id)`. This is a total order
    and doesn't depend on the order of models in the configuration file.
-6. Produces a plain-language explanation of the choice. Restricted models are never named or
+8. Produces a plain-language explanation of the choice. Restricted models are never named or
    counted in anything sent to the client.
-7. Runs the request through a `ModelExecutor` port. The production adapter uses LiteLLM; tests use
+9. Runs the request through a `ModelExecutor` port. The production adapter uses LiteLLM; tests use
    a mock adapter.
 
-Temporary failures are retried on the same model at most `retry_count` times (default 1). Every
-request that passes authentication produces one structured `routing_decision` log record. Routing
-metadata is returned in `X-IntelliRoute-*` headers and an `intelliroute` field in the response
-body. The domain layer contains all routing logic and does not import FastAPI, LiteLLM, or
-Pydantic. Research decisions R1–R20 are in [research.md](./research.md).
+Retryable failures (connection errors, timeouts, rate limits, retryable 5xx) are retried on the
+same model:
+- at most `retry_count` times (default 2);
+- with exponential backoff, honoring `Retry-After`;
+- always within a total request deadline (default 60 s).
+
+`RetryPolicy` is the only retry mechanism; LiteLLM's retries are disabled.
+
+The application layer assembles one routing record per authenticated request. The request
+middleware finalizes its latency and overhead after the response is prepared, and writes it as a
+structured `routing_decision` log event. Routing metadata is also returned in `X-IntelliRoute-*`
+headers and an `intelliroute` field in the response body. The domain layer contains all routing
+logic and imports no FastAPI, LiteLLM, Pydantic, API, or infrastructure module. Research
+decisions R1–R23 are in [research.md](./research.md).
 
 ## Technical Context
 
@@ -65,10 +78,14 @@ concurrent requests (SC-009).
 
 **Constraints**:
 
-- Async end to end.
-- Per-attempt provider timeout (default 30 s), with total time ≤ timeout × (retries + 1).
+- Async end to end; log writes go through a queue, so file and console I/O never block the event
+  loop (R14).
+- Per-attempt provider timeout (default 30 s), capped by a total request deadline (default 60 s)
+  that covers all attempts and retry waits (spec FR-006.3).
+- Request limits: 1 MB body, 256 messages, 0 images by default; all configurable (spec FR-001.8).
 - No outbound network calls in tests.
-- No secrets in code, config, logs, or responses.
+- No secrets in code, config, logs, or responses. The client `user` value never appears in logs,
+  metadata, or errors (spec FR-001.9).
 
 **Scale/Scope**:
 
@@ -83,29 +100,37 @@ concurrent requests (SC-009).
 | # | Principle | How the plan complies | Status |
 |---|-----------|----------------------|--------|
 | I | Policy-driven, provider-agnostic routing | Routing uses only declared signals (classification, capabilities, availability, policy, priority, cost); the domain has no provider SDK imports; registry and rules come from YAML; ordering is fully deterministic (sorted registry, total-order ranking key); each decision records candidates, exclusions, and the deciding factor (R5–R7). | ✅ |
-| II | Security & tenant isolation | Bearer API key checked by hashed, constant-time lookup before anything else (R9); authorization is step 1 of eligibility, so forbidden models can't be selected and are never named or counted in client output; an explicitly requested forbidden model returns the same 404 as an unknown model (R8); 422 is evaluated over authorized models only (R6); no fallback to other models; credentials referenced only by env var name, and literals that look like secrets are rejected (R10); LiteLLM debug logging and callbacks are turned off (R13); `routing_decision` records contain no content or keys. | ✅ |
-| III | Build on LiteLLM | LiteLLM handles provider adapters, request translation, and response normalization. Its Router is not used, because it would replace our deterministic routing (R1). Retries are owned by the application layer, a justified exception (R2; see Complexity Tracking). | ✅ (1 justified deviation) |
-| IV | Resilience & graceful degradation | Explicit per-attempt timeout; at most 2 retries, transient errors only; async end to end; startup succeeds when credentials are missing (those models are just unavailable); typed errors in OpenAI format with no internal details (R12); `/health` reports `degraded`. | ✅ |
-| V | Observability & cost transparency | MVP scope (spec FR-007.5): structured JSON logs; a request ID on every entry and response; one `routing_decision` record per request with model, reason, total and provider latency, provider execution status, usage, and estimated cost (R14). Prometheus metrics and Langfuse tracing are deferred under the **phased-adoption clause of constitution v1.1.0** (approved 2026-12-31). All four clause conditions are met: structured logs with request IDs; one routing record per request with the required fields; a record designed for later metrics and tracing (NFR-014); and a "Gateway metrics & tracing" spec required before production (tracked follow-up). | ✅ (phased adoption, v1.1.0) |
-| VI | Test-backed quality with mocked providers | Unit tests for every classification, exclusion step, and tie-break; integration tests for every FR-009.2 status; contract tests including the in-process OpenAI SDK compatibility test; a labeled 80-request evaluation dataset with a frozen holdout for SC-004/SC-005 (R19); tests never use real providers, paid APIs, or the network (R11, R18). | ✅ |
-| VII | Simplicity & modular architecture | Four layers with one-way dependencies (api → application → domain ← infrastructure); domain logic depends on ports, and dependencies are wired in one composition root; no extra services; new dependencies limited to the stack (R17). | ✅ |
-| Stack | Technology constraints | Python, FastAPI, Pydantic, LiteLLM, uv with a committed lockfile, pytest, Docker image. The constitution's PostgreSQL/SQLAlchemy rule ("persistent state") does not apply, because the MVP has no persistent state (only read-only config); this is recorded in Complexity Tracking. | ✅ |
+| II | Security & tenant isolation | Bearer API key checked by hashed, constant-time lookup before anything else except the body-size check (R9); keys need at least 128 bits of randomness, and presented keys under 22 characters are rejected (spec FR-002.5); authorization is step 1 of eligibility, so forbidden models can't be selected and are never named or counted in client output; an explicitly requested forbidden model returns the same 404 as an unknown model (R8); 422 is evaluated over authorized models only (R6); no fallback to other models; credentials referenced only by env var name, and literals that look like secrets are rejected (R10); LiteLLM debug logging and callbacks are turned off (R13); request-size limits (R21); the `user` value and other submitted values are never logged or echoed (R22); `routing_decision` records contain no content or keys. | ✅ |
+| III | Build on LiteLLM | LiteLLM handles provider adapters, request translation, and response normalization. Its Router is not used, because it would replace our deterministic routing (R1). Retries are orchestrated in the application layer only where the requirements need it, and LiteLLM's and the provider SDKs' own retries are disabled (`num_retries=0`, `max_retries=0`), so retries are never duplicated (R2). This is an approved deviation (Complexity Tracking). | ✅ (approved deviation) |
+| IV | Resilience & graceful degradation | Explicit per-attempt timeouts capped by a total request deadline; at most 2 retries, retryable errors only, with exponential backoff and `Retry-After` support (R2, R12); async end to end with non-blocking logging (R14); startup succeeds when optional credentials are missing (those models are just unavailable); typed errors in OpenAI format with no internal details; `/health` reports `degraded`. | ✅ |
+| V | Observability & cost transparency | MVP scope (spec FR-007.5): structured JSON logs; a request ID on every entry and response; `client_id` as the tenant ID on every entry after authentication (approved, Complexity Tracking); one `routing_decision` record per authenticated request, assembled by the application layer and finalized by the middleware after the response is prepared, with model, reason, total and provider latency, overhead, provider execution status, usage, and estimated cost (R14, R20). Prometheus metrics and Langfuse tracing are deferred under the **phased-adoption clause of constitution v1.1.0** (approved 2026-12-31). Conditions 1–3 are met by this design. Condition 4 requires a *tracked* feature specification: [specs/002-gateway-observability/spec.md](../002-gateway-observability/spec.md) ("Gateway Metrics and Distributed Tracing") exists in the working tree but is **not yet committed** (Gate G1 in [tasks.md](./tasks.md)). It must also be completed before any production deployment that serves external traffic. | ⚠️ Pending Gate G1 (commit the 002 spec) |
+| VI | Test-backed quality with mocked providers | Unit tests for every classification, exclusion step, and tie-break; integration tests for every FR-009.2 status; contract tests including the in-process OpenAI SDK compatibility test; a labeled 80-request evaluation dataset with a frozen holdout for SC-004/SC-005 (R19); deterministic retry and deadline tests through an injectable clock; tests never use real providers, paid APIs, or the network (R11, R18). | ✅ |
+| VII | Simplicity & modular architecture | Four layers with one-way dependencies (api → application → domain ← infrastructure); the API layer converts API schemas into domain objects, so the application and domain layers never import `intelliroute.api` (R3); domain logic depends on ports, and dependencies are wired in one composition root, which passes plain configuration values inward; no extra services; new dependencies limited to the stack (R17). | ✅ |
+| Stack | Technology constraints | Python, FastAPI, Pydantic, LiteLLM, uv with a committed lockfile, pytest, Docker image. PostgreSQL persistence is deferred to a later phase: the MVP has no persistent state (only read-only config). This is an approved deviation (Complexity Tracking). | ✅ (approved deviation) |
 | Workflow | Spec-driven gates | Spec clarified; this plan has a Constitution Check; ruff, mypy, pytest, and secret-free diffs are merge gates. | ✅ |
 
-**Gate result (pre-research)**: PASS (evaluated against constitution v1.1.0). The Principle III
-and stack deviations are justified below. The Principle V deferral is no longer a deviation: it
-is allowed by the phased-adoption clause ratified on 2026-12-31.
+**Gate result (pre-research)**: PASS for Principles I–IV, VI, VII, Stack, and Workflow (evaluated
+against constitution v1.1.0). The Principle III and stack deviations are approved and recorded
+in Complexity Tracking. **Principle V passes only once Gate G1 holds.** The phased-adoption
+clause's condition 4 needs a *tracked* metrics-and-tracing feature specification, and
+[specs/002-gateway-observability/spec.md](../002-gateway-observability/spec.md) exists but is not
+yet committed to version control. Committing it satisfies Gate G1 in [tasks.md](./tasks.md),
+which must hold before implementation starts.
 
 **Post-design re-check (after Phase 1, revised 2026-12-31 after the checklist conflict
-resolution and constitution v1.1.0)**: PASS. The data model, contracts, and quickstart keep:
-- the layer boundaries;
-- the security rules: hash-only keys, credential references by name only, authorization at
-  step 1, identical 404s, a 422 evaluated over authorized models only, and restricted models
-  never counted in client output;
+resolution, constitution v1.1.0, and the analysis remediation decisions)**: PASS, apart from the
+Principle V item that waits on Gate G1. The data model, contracts, and quickstart keep:
+- the layer boundaries, with API-to-domain conversion in the API layer and no API or
+  infrastructure imports in the application or domain layers;
+- the security rules: hash-only keys of at least 128 bits, credential references by name only,
+  authorization at step 1, identical 404s, a 422 evaluated over authorized models only,
+  restricted models never counted in client output, request-size limits, and a `user` value that
+  is never logged or echoed;
 - determinism: the registry is sorted by id, the ranking is a total order, and the configuration
-  order doesn't matter;
+  order doesn't matter (retry timing doesn't affect routing);
 - the constitution's fail-fast rule: invalid configuration and missing **required** credentials
-  stop startup.
+  stop startup;
+- a single, bounded retry mechanism with a total request deadline.
 
 No new violations were introduced.
 
@@ -115,9 +140,10 @@ No new violations were introduced.
 
 ```text
             ┌──────────────────────────────────────────────┐
- HTTP  ───▶ │ api  (FastAPI routers, auth, schemas, errors)│
+ HTTP  ───▶ │ api  (middleware, FastAPI routers, auth,     │
+            │ schemas, API→domain mappers, errors)         │
             └───────────────┬──────────────────────────────┘
-                            │ calls
+                            │ calls with domain objects only
             ┌───────────────▼──────────────────────────────┐
             │ application (ChatCompletionService,          │
             │   RetryPolicy, RoutingRecord assembly)       │
@@ -126,24 +152,30 @@ No new violations were introduced.
             ┌───────▼──────────────┐   ┌───────▼───────────────────────────┐
             │ domain (pure Python) │◀──│ infrastructure (LiteLLM executor, │
             │ classifier, router,  │   │ mock executor, YAML/env config,   │
-            │ eligibility, ranking,│   │ key store, JSON logging)          │
+            │ eligibility, ranking,│   │ key store, JSON queue logging)    │
             │ explanation, ports   │   └───────────────────────────────────┘
             └──────────────────────┘
 ```
 
-- `domain` imports only the standard library.
-- `application` imports `domain`.
+- `domain` imports only the standard library and `intelliroute.domain`.
+- `application` imports `domain` only. It never imports `intelliroute.api`,
+  `intelliroute.infrastructure`, FastAPI, Pydantic, or LiteLLM. It receives domain objects and
+  plain configuration values (for example the retry settings) from its callers.
 - `infrastructure` imports `domain`, Pydantic, LiteLLM, and PyYAML.
-- `api` imports `application`, `domain` types, and FastAPI and Pydantic. It reaches
-  infrastructure only through the composition root.
+- `api` imports `application`, `domain` types, and FastAPI and Pydantic. It converts API schemas
+  into domain objects (`api/mappers.py`) and reaches infrastructure only through the composition
+  root (`api/app.py`), which reads `Settings` and passes plain values inward.
 - These rules are enforced by a unit test that checks the imports of each layer's modules
-  (`tests/unit/test_layering.py`).
+  (`tests/unit/test_layering.py`). It explicitly forbids `intelliroute.api` in `domain` and
+  `application`.
 
 ### Module responsibilities
 
 | Module | Responsibility |
 |--------|----------------|
-| `domain/types.py` | Enums and frozen dataclasses (data-model §1–2). |
+| `domain/types.py` | Enums (data-model §1). |
+| `domain/models.py` | Frozen dataclasses for entities loaded from configuration: `ModelDefinition`, `ExecutionTarget`, `MockBehavior`, `ApiClient`, `ClientContext`, `RoutingRules` (data-model §2.1, §2.3, §2.4). |
+| `domain/routing_types.py` | Frozen dataclasses for per-request entities: `RoutingRequest`, `ClassificationResult`, `CandidateEvaluation`, `RoutingDecision`, `ExecutionResult`, `TokenUsage`, `AssistantMessage` (data-model §2.5–§2.9). |
 | `domain/registry.py` | `ModelRegistry`, sorted by id when loaded and never changed afterwards (it may be empty); `available_count()` and `authorized_for(policies)`. |
 | `domain/tokens.py` | `TokenEstimator` protocol and the default heuristic (R4). |
 | `domain/classification.py` | `RuleBasedClassifier`: precedence rules, returns `ClassificationResult` (R5). |
@@ -151,25 +183,26 @@ No new violations were introduced.
 | `domain/eligibility.py` | Ordered filters returning `CandidateEvaluation`s (R7). |
 | `domain/ranking.py` | Total-order ranking key and deciding-factor detection (R7). |
 | `domain/explanation.py` | Deterministic reason-string builder (data-model §2.8). |
-| `domain/router.py` | `RoutingEngine.route(request, client, rules) -> RoutingDecision`: runs the 9-step workflow and raises domain errors. |
-| `domain/errors.py` | `NoAvailableModelsError`, `ModelNotFoundError`, `NoAuthorizedModelsError`, `UnsupportedCapabilityError`, `NoEligibleModelError`, `ProviderError`. |
-| `domain/ports.py` | `ModelExecutor` protocol (`async execute(model, request) -> ExecutionResult`), `Clock`. |
-| `application/chat_service.py` | `ChatCompletionService.complete()`: builds `RoutingRequest`, routes, executes with retry, computes cost, assembles `RoutingRecord`, emits a log event. |
-| `application/retry.py` | `RetryPolicy`: transient-only retry, counts attempts, enforces the time bound (R2). |
-| `application/records.py` | `RoutingRecord` assembly and redaction-safe serialization. |
-| `infrastructure/config/settings.py` | `Settings` (pydantic-settings, `INTELLIROUTE_` prefix). |
+| `domain/router.py` | `RoutingEngine.route(request, client, rules) -> RoutingDecision`: runs the routing workflow steps a–h and raises domain errors. |
+| `domain/errors.py` | `NoAvailableModelsError`, `ModelNotFoundError`, `NoAuthorizedModelsError`, `UnsupportedCapabilityError`, `NoEligibleModelError`, `ProviderError` (with `retry_after_s`). |
+| `domain/ports.py` | `ModelExecutor` protocol (`async execute(model, request: ProviderRequest, timeout_s) -> ExecutionResult`), `Clock` protocol (monotonic time and `async sleep`), and the `ProviderRequest` dataclass (data-model §2.12): full messages, forwarded parameters, and `user`, passed through to the executor and never read by routing logic. |
+| `application/chat_service.py` | `ChatCompletionService.complete(routing_request, provider_request, client, request_id, deadline)`: routes, executes with retry, computes cost, and **returns** the assembled `RoutingRecord` (it never logs it). Receives domain objects only. |
+| `application/retry.py` | `RetryPolicy(retry_count, backoff_base_s, total_deadline_s, clock)`, all plain values: retryable-only retries, exponential backoff with `Retry-After`, per-attempt timeout capped by the deadline, attempt counting, phase timing (R2). |
+| `application/records.py` | `RoutingRecord` assembly, `finalize(latency_ms)` (sets `latency_ms` and `overhead_ms`), and redaction-safe, JSON-round-trippable serialization. |
+| `infrastructure/config/settings.py` | `Settings` (pydantic-settings, `INTELLIROUTE_` prefix), including the retry, deadline, and request-limit values. Read only by the composition root. |
 | `infrastructure/config/schemas.py` | Pydantic schemas for the models, routing, and clients files (contracts/configuration.md). |
 | `infrastructure/config/loader.py` | Loads and validates all files together; builds `ModelRegistry`, `RoutingRules`, `ApiClient`s; resolves credentials per provider policy (fails startup for `required`, marks models unavailable for `optional`) (R10). |
-| `infrastructure/security/key_store.py` | `ApiKeyStore.authenticate(raw_key) -> ClientContext or None` (R9). |
-| `infrastructure/llm/litellm_executor.py` | Calls `litellm.acompletion`, normalizes responses, maps exceptions (R12), hardens LiteLLM settings (R13). |
-| `infrastructure/llm/mock_executor.py` | Deterministic mock behaviors (R11). |
-| `infrastructure/llm/composite_executor.py` | Sends each request to the mock or LiteLLM executor by provider. |
-| `infrastructure/logging.py` | JSON formatter, request-ID context variable and filter, logger setup. |
-| `api/app.py` | `create_app(settings=None)` factory and lifespan; the composition root that wires everything into `app.state`. |
-| `api/dependencies.py` | FastAPI dependencies: `get_service`, `require_client` (auth). |
-| `api/middleware.py` | Request-ID generation, timing, `X-IntelliRoute-Request-Id` on every response. |
+| `infrastructure/security/key_store.py` | `ApiKeyStore.authenticate(raw_key) -> ClientContext or None`, which rejects keys shorter than 22 characters before hashing (R9). |
+| `infrastructure/llm/litellm_executor.py` | Calls `litellm.acompletion` with `num_retries=0` and `max_retries=0`, normalizes responses, maps exceptions and `Retry-After` (R12), hardens LiteLLM settings (R13). |
+| `infrastructure/llm/mock_executor.py` | Deterministic mock behaviors, including slow, connection-error, retryable, and rate-limited behaviors (R11). |
+| `infrastructure/llm/composite_executor.py` | Sends each request to the mock or LiteLLM executor based on the model's configured provider. |
+| `infrastructure/logging.py` | JSON formatter, request-ID and client-ID context variables and filter, and the `QueueHandler`/`QueueListener` setup (R14). |
+| `api/app.py` | `create_app(settings=None)` factory and lifespan; the composition root that reads `Settings`, starts and stops the log listener, and wires everything into `app.state`, passing plain values inward. |
+| `api/dependencies.py` | FastAPI dependencies: `get_service`, `require_client` (authentication; stores `ClientContext` on the request). |
+| `api/middleware.py` | Pure-ASGI middleware: request id, latency clock, body-size limit (413), `X-IntelliRoute-Request-Id` on every response, and finalizing and emitting the routing record after the response is prepared (R20, R21). |
+| `api/mappers.py` | Converts a validated `ChatCompletionRequest` into `RoutingRequest` and `ProviderRequest`, enforcing the message and image limits (R3, R21). |
 | `api/schemas/` | `chat.py`, `models.py`, `errors.py`, `health.py` (data-model §4). |
-| `api/errors.py` | Exception handlers that map domain and application errors to `ErrorResponse` and status codes. |
+| `api/errors.py` | Exception handlers that map domain and application errors to `ErrorResponse` and status codes. They never echo submitted values (R22), and they build a minimal record for authenticated requests that fail before the service runs. |
 | `api/routes/` | `chat.py`, `models.py`, `health.py`. |
 | `main.py` | `app = create_app()` for Uvicorn. |
 
@@ -177,11 +210,18 @@ No new violations were introduced.
 
 ```text
 POST /v1/chat/completions
- 1. middleware: request_id = new id; start timer
- 2. require_client: Bearer → sha256 → constant-time lookup → ClientContext | 401 (auth_rejected log)
- 3. Pydantic validation → 400 invalid_request_error (param = field path)
- 4. application: RoutingRequest.from_api(req)                        [no content leaves this step except user_texts for keywords]
- 5. domain.RoutingEngine.route():
+ 1. middleware: request_id = new id; t0 = clock; Content-Length/streamed bytes > max_request_bytes
+       → 413 payload_too_large (request_rejected log; no record; body never parsed)
+ 2. require_client: Bearer → key < 22 chars? reject : sha256 → constant-time lookup
+       → ClientContext stored on the request | 401 (auth_rejected log; no record)
+ 3. Pydantic validation → 400 invalid_request (param = field path; values never echoed)
+ 4. api/mappers.py: enforce max_messages / max_images → 400 invalid_request;
+       build RoutingRequest (routing signals; only user-message text, for keywords)
+       and ProviderRequest (full messages + forwarded params + user, opaque to routing)
+       deadline = t0 + total_deadline_s
+ 5. application.ChatCompletionService.complete(routing_request, provider_request, client,
+       request_id, deadline)   [domain objects and plain values only]
+ 6. domain.RoutingEngine.route(routing_request, client, rules):
     a. classify (FR-004.2 inputs only; precedence rules)              → ClassificationResult
     b. resolve required capabilities (FR-005.1)                       → set[Capability]
     c. step 0: registry.available_count() == 0                       → NoAvailableModelsError (503 no_available_models)
@@ -194,13 +234,21 @@ POST /v1/chat/completions
          none                                                         → NoEligibleModelError (503 no_eligible_model)
     g. rank (-priority, est_cost, model_id); detect deciding factor
     h. build explanation (authorized counts only)                     → RoutingDecision
- 6. application: RetryPolicy.run(executor.execute(selected, request))
-       transient → retry same model (≤ retry_count); permanent → stop
+ 7. application: RetryPolicy.run(lambda timeout: executor.execute(selected, provider_request, timeout), deadline)
+       per-attempt timeout = min(model.timeout_s, deadline − now)
+       retryable (timeout, connection, 429, 500/502/503/504/529) → wait max(backoff, Retry-After),
+         unless the wait would reach the deadline → retry same model (≤ retry_count)
+       non-retryable → stop
        → ExecutionResult | ProviderError (504 if last was timeout, else 502)
- 7. compute cost from usage × registry prices (if usage present)
- 8. assemble RoutingRecord (incl. provider_execution_status, provider_status_code,
-    operator-only policy_restricted_count); log event "routing_decision" (always)
- 9. api: ChatCompletionResponse (+ intelliroute) and X-IntelliRoute-* headers; or ErrorResponse
+ 8. compute cost from usage × registry prices (if usage present)
+ 9. assemble RoutingRecord (status, decision, attempts, provider_execution_status,
+    provider_status_code, provider phase latency, operator-only policy_restricted_count)
+    and return it to the API layer (attached to the outcome or the raised error)
+10. api: ChatCompletionResponse (+ intelliroute, provisional latency) and X-IntelliRoute-*
+    headers, or ErrorResponse; record placed on request.state
+11. middleware, at http.response.start: latency_ms = now − t0; overhead_ms = latency_ms −
+    provider_latency_ms; after the response is passed on, emit the single "routing_decision" event
+    (the write itself is not measured)
 ```
 
 ## Error handling strategy
@@ -220,15 +268,16 @@ The authoritative mapping is spec FR-009.2:
 
 | Condition | HTTP | `error.code` |
 |-----------|------|--------------|
-| Missing, unknown, or disabled key | 401 | `invalid_api_key` (type `authentication_error`) |
-| Schema or validation failure, `stream=true`, `n>1`, no user text | 400 | `invalid_request` (type `invalid_request_error`) |
+| Missing, unknown, or disabled key, or a key shorter than 22 characters | 401 | `invalid_api_key` (type `authentication_error`) |
+| Body larger than `max_request_bytes` (checked before auth) | 413 | `payload_too_large` (type `invalid_request_error`) |
+| Schema or validation failure, `stream=true`, `n>1`, no user text, too many messages or images | 400 | `invalid_request` (type `invalid_request_error`) |
 | Explicit model unknown or not authorized (identical bodies) | 404 | `model_not_found` |
 | No authorized, configured model supports the required capabilities (step 2) | 422 | `unsupported_capability` |
 | Automatic routing, caller authorized for no models (step 1) | 403 | `no_eligible_model` |
 | Authorized models support the required capabilities, but none is currently eligible: unavailable, not configured for the classification, or context window too small (steps 3–5) | 503 | `no_eligible_model` |
 | No models configured, or none available (step 0) | 503 | `no_available_models` |
-| Final attempt timed out | 504 | `provider_timeout` |
-| Provider failure, persistent provider rate limit, or malformed response | 502 | `provider_error` |
+| Final attempt timed out (including deadline exhaustion during an attempt) | 504 | `provider_timeout` |
+| Provider failure (non-retryable, or retryable but retries exhausted or cut short by the deadline), persistent provider rate limit, or malformed response | 502 | `provider_error` |
 | Unexpected exception | 500 | `internal_error` |
 
 ## Security design
@@ -236,16 +285,22 @@ The authoritative mapping is spec FR-009.2:
 - **Authentication**: `Authorization: Bearer <key>`. SHA-256 hashes are compared against every
   configured hash with `hmac.compare_digest`, so timing doesn't reveal a match. Disabled clients
   are rejected. There is no fallback to anonymous access. Every route except `/health` requires
-  authentication.
+  authentication. Keys must carry at least 128 bits of randomness; presented keys under 22
+  characters are rejected before hashing; no usable key is shipped in examples or docs; key
+  rotation is out of scope (spec FR-002.5, R9).
 - **Authorization**: `ClientContext.policies` must intersect `ModelDefinition.allowed_policies`.
   This is step 1 of eligibility, and it runs before the capability, availability, classification,
   and context checks. `/v1/models` is filtered the same way.
+- **Request limits**: body ≤ 1 MB (413 before parsing or authentication), ≤ 256 messages, and
+  0 images by default (400); all configurable (spec FR-001.8, R21).
 - **Secrets**: provider keys come only from the environment variables named in config. `.env`,
   `clients.yaml`, and `clients.local.yaml` are git-ignored; only `*.example` files are committed.
   The config schema forbids literal credential fields and rejects values that look like secrets.
-- **Leak prevention**: the gateway never logs message content. LiteLLM debug output, telemetry,
-  and callbacks are turned off. Routing records and error bodies are built from allowlisted fields
-  only. A test asserts that no prompt marker string appears in captured logs or error bodies.
+- **Leak prevention**: the gateway never logs message content or the client `user` value.
+  LiteLLM debug output, telemetry, and callbacks are turned off. Routing records and error bodies
+  are built from allowlisted fields only, and validation errors never echo submitted values
+  (R22). One shared test helper asserts that no prompt marker, `user` marker, key, or hash
+  appears in captured logs, records, headers, or error bodies.
 - **Information disclosure**: restricted models are never named **or counted** in client-facing
   explanations, errors, or the model list. The count appears only in the operator log. An
   explicitly requested restricted model gets the same 404 as an unknown one. A 422 is evaluated
@@ -257,14 +312,16 @@ The authoritative mapping is spec FR-009.2:
 | Level | Location | What it covers |
 |-------|----------|----------------|
 | Unit | `tests/unit/domain/` | Classifier: each rule, precedence, user-only keyword scope, word boundaries, threshold boundaries (±1 token or turn). Capability resolver. Each eligibility step and the outcome when it leaves no candidates (503 `no_available_models`, 404, 403, 422, 503 `no_eligible_model`). Ranking: priority, cost tie-break, id tie-break, single candidate. Explanation text, including that restricted models are never named or counted. Determinism over 1,000 repetitions, with the configuration order reversed (SC-003). |
-| Unit | `tests/unit/application/` | RetryPolicy: transient vs permanent, attempt counts for 0–2 retries, final timeout → timeout status. Cost computation. RoutingRecord field completeness (including provider execution status) and redaction. |
-| Unit | `tests/unit/infrastructure/` | Config validation: one test per rejection rule in contracts/configuration.md. Credential resolution matrix: required/optional/mock × set/unset × enabled/disabled. Empty `models: []` accepted. Key store: match, miss, disabled, duplicates rejected. LiteLLM exception mapping table (R12). |
-| Unit | `tests/unit/test_layering.py` | Import-boundary enforcement (Principle VII). |
-| Integration | `tests/integration/` | `httpx.AsyncClient(transport=ASGITransport(app))` with `models.mock.yaml`: user-story acceptance scenarios US1–US6; every FR-009.2 status and code, including an empty-registry app and an all-unavailable app (503 `no_available_models`); byte-identical 404s for unknown and restricted models; headers and body metadata; exactly one `routing_decision` log per authenticated request; no content in logs; `/v1/models` policy filtering; `/health`. |
-| Integration | `tests/integration/test_litellm_adapter.py` | The real `LiteLLMExecutor` with `mock_response=`: request translation and response normalization, no network. |
+| Unit | `tests/unit/application/` | RetryPolicy, with a fake `Clock` (deterministic, no real waiting): retryable vs non-retryable classes; attempts for 0–2 retries; exponential backoff values; `Retry-After` honored, and skipped when it would pass the deadline; per-attempt timeout capped by the remaining deadline; total phase time ≤ deadline including backoff; retry exhaustion; slow-response and connection-timeout simulations; constructed from plain values only. Cost computation. RoutingRecord field completeness (including provider execution status and overhead), redaction (no `user` value), and JSON round-trip (NFR-014). ChatCompletionService receives only domain objects and returns the record without logging it. |
+| Unit | `tests/unit/infrastructure/` | Config validation: one test per rejection rule in contracts/configuration.md, including `RoutingFile.version` and `ClientsFile.version`. Credential resolution matrix: required/optional/mock × set/unset × enabled/disabled. Empty `models: []` accepted. Settings defaults and ranges for retry, deadline, and limits. Queue-based logging: records enqueue without blocking and are flushed on shutdown. Key store: match, miss, disabled, short key rejected without lookup, duplicates rejected. LiteLLM exception mapping table and `Retry-After` parsing (R12). |
+| Unit | `tests/unit/api/` | Chat schema field rules (data-model §4); mapper limits (messages, images) and the split into `RoutingRequest` and `ProviderRequest`, with `user` only in `ProviderRequest`. |
+| Unit | `tests/unit/test_layering.py` | Import-boundary enforcement (Principle VII, NFR-014 checks 2–3), including no `intelliroute.api` imports in `domain` or `application`. |
+| Integration | `tests/integration/` | `httpx.AsyncClient(transport=ASGITransport(app))` with `models.mock.yaml`. Covers: user-story acceptance scenarios US1–US6; every FR-009.2 status and code, including 413, message and image limits, an empty-registry app, and an all-unavailable app (503 `no_available_models`); byte-identical 404s for unknown and restricted models; retry exhaustion and `Retry-After` through mock behaviors with short timeouts; headers and body metadata; exactly one middleware-emitted `routing_decision` log per authenticated request, with `overhead_ms`; no content or `user` value in logs, records, headers, or errors (shared helper `tests/support/assertions.py`); `/v1/models` policy filtering; `/health`; configuration-driven classification changes and provider dispatch (NFR-014 check 4). |
+| Integration | `tests/integration/test_litellm_adapter.py` | The real `LiteLLMExecutor` with `mock_response=`: request translation, response normalization, `num_retries=0` and `max_retries=0` passed, per-attempt timeout passed, no network. |
 | Contract | `tests/contract/` | Responses validated against the schemas in `contracts/openapi.yaml`. **SDK compatibility (SC-001a)**: the official `openai` Python SDK, with `http_client=httpx.AsyncClient(transport=ASGITransport(app))`, runs `chat.completions.create(model="auto")` and `models.list()`, and gets the SDK's standard exception class for each documented error status. |
 | Evaluation | `tests/eval/` + `tests/fixtures/classification_eval.yaml` | 80-request labeled dataset with a dev/holdout split (R19). Holdout overall accuracy ≥ 90% and per-class recall ≥ 80% (SC-004). 0 ineligible selections across 3 policy profiles (SC-005). The frozen holdout is protected by a SHA-256 manifest. |
-| Perf (opt-in) | `tests/perf/bench_overhead.py` (marker `perf`) | The R20 methodology: 1 Uvicorn worker, 20 mock models, 50 concurrent clients, 500 warm-up + 10,000 measured requests, 3 runs; median-run p95 of `latency_ms − provider_latency_ms` ≤ 50 ms on the reference hardware (SC-009). |
+| Perf (opt-in) | `tests/perf/bench_overhead.py` (marker `perf`) | The R20 methodology: 1 Uvicorn worker, 20 mock models, 50 concurrent clients, 500 warm-up + 10,000 measured requests, 3 runs; median-run p95 of the middleware-finalized `overhead_ms` ≤ 50 ms on the reference hardware (SC-009). |
+| Manual review | Quickstart run (T082) | 10 sampled routing explanations reviewed by a person who doesn't read the code (SC-006). |
 
 An autouse fixture blocks non-loopback sockets and clears provider credential environment
 variables (R18). This applies to every test, including the SDK compatibility test, which stays
@@ -285,6 +342,9 @@ in-process. Async tests use pytest-asyncio in auto mode. The default `uv run pyt
 
 ## Implementation dependencies (build order)
 
+Before step 1, Pre-Implementation Gate G1 in [tasks.md](./tasks.md) must hold: the feature 002
+spec is committed.
+
 1. **Project skeleton**: `pyproject.toml`, uv lock, ruff/mypy/pytest config, `.gitignore`
    (`.env`, `config/clients*.yaml` except `*.example.yaml`), `.env.example`, network-guard
    `conftest.py`.
@@ -296,8 +356,9 @@ in-process. Async tests use pytest-asyncio in auto mode. The default `uv run pyt
 5. **Executor port implementations**: mock executor, LiteLLM executor, composite executor.
    Depends on 2.
 6. **Application layer**: RetryPolicy, ChatCompletionService, RoutingRecord. Depends on 3 and 5.
-7. **Logging infrastructure**. Depends on 1. Needed by 6 and 8.
-8. **API layer**: schemas, middleware, auth dependency, error handlers, routes, `create_app`
+7. **Logging infrastructure** (queue-based). Depends on 1. Needed by 6 and 8.
+8. **API layer**: schemas, API-to-domain mappers, middleware (body limit, latency
+   finalization), authentication dependency, error handlers, routes, and the `create_app`
    composition root. Depends on 4, 6, and 7.
 9. **Integration, contract (including the OpenAI SDK compatibility test), evaluation-dataset, and
    perf benchmark**. Depends on 8. The evaluation dataset must be labeled, and its holdout frozen,
@@ -311,12 +372,15 @@ in-process. Async tests use pytest-asyncio in auto mode. The default `uv run pyt
 | Modular monolith, one process (NFR-013) | Simple to deploy and debug; no network between our own components | Can't scale layers independently (not needed at MVP scale) |
 | Domain uses plain dataclasses, not Pydantic (R3) | Pure, fast, immutable, framework-free domain | Mapping code at the boundaries |
 | LiteLLM SDK only, not Router or Proxy (R1) | Routing stays ours, deterministic and explainable | We give up LiteLLM's load-balancing and fallback (out of scope anyway) |
-| App-owned retry (R2) | Exact attempt count, transient-only retries, time bound | Duplicates a small LiteLLM feature (justified) |
+| App-owned retry (R2) | Exact attempt count, a closed list of retryable errors, `Retry-After`, a total deadline, and deterministic tests | Reimplements a small LiteLLM feature; LiteLLM's and the SDKs' retries must stay disabled to avoid duplicates (approved deviation) |
+| Middleware-finalized latency (R20) | The measurement covers authentication, validation, response assembly, and logging, matching SC-009 | The body's `intelliroute.latency_ms` is only provisional; the routing record holds the authoritative value |
+| Body-size check before authentication (R21) | Oversized bodies are never read or parsed | Unauthenticated oversized requests get 413 instead of 401 (the limit isn't sensitive) |
+| Queue-based logging (R14) | File and console writes never block the event loop | One extra listener thread; logs must be flushed on shutdown |
 | Heuristic token estimation (R4) | Deterministic, no dependencies, provider-neutral | Estimates can be off by ±20–30%; covered by the output reserve and large context windows |
 | Static config, applied on restart | Simple, validated as a whole, no partial states | No hot reload (future: dynamic configuration) |
-| SHA-256 key hashes (R9) | A leaked config isn't usable; negligible latency | Not suitable for low-entropy secrets (keys are random by policy) |
+| SHA-256 key hashes (R9) | A leaked config isn't usable; negligible latency | Requires high-entropy keys: at least 128 bits by requirement (spec FR-002.5) |
 | 404 for forbidden explicit models (R8) | No disclosure of which restricted models exist | Clients can't tell "forbidden" from "missing" (by design) |
-| Logs-only routing records | No database needed (NFR-013) | No query or audit UI until PostgreSQL and Langfuse are added |
+| Logs-only routing records | No database needed (NFR-013) | No query or audit UI until PostgreSQL and Langfuse are added (Langfuse tracing: deferred feature [002](../002-gateway-observability/spec.md)) |
 | `/v1/models` filtered by policy (R15) | Self-service discovery without an admin role | Operators need a policy granting all models to see the full registry |
 
 ## Project Structure
@@ -326,7 +390,7 @@ in-process. Async tests use pytest-asyncio in auto mode. The default `uv run pyt
 ```text
 specs/001-multi-llm-gateway-mvp/
 ├── plan.md              # This file
-├── research.md          # Phase 0 decisions R1–R20
+├── research.md          # Phase 0 decisions R1–R23
 ├── data-model.md        # Phase 1 entities, config & API schemas
 ├── quickstart.md        # Phase 1 validation guide
 ├── constitution-amendment-proposal.md  # Principle V phased adoption (approved; ratified as constitution v1.1.0)
@@ -342,22 +406,29 @@ specs/001-multi-llm-gateway-mvp/
 ### Source Code (repository root)
 
 ```text
+README.md                    # overview, setup, usage (T078)
 pyproject.toml
 uv.lock
 Dockerfile
+.dockerignore
 .env.example
 config/
 ├── models.yaml              # real-provider registry (no secrets)
 ├── models.mock.yaml         # mock-only registry for local/dev/tests
 ├── routing.yaml
-└── clients.example.yaml     # example hash for the local dev key only
+└── clients.example.yaml     # placeholder hash only; no usable key is shipped
+docs/
+├── api.md                   # API usage (T079)
+├── configuration.md         # environment and configuration guide (T080)
+└── architecture.md          # layers, workflow, decisions (T081)
 src/intelliroute/
 ├── __init__.py
 ├── main.py
 ├── api/
-│   ├── app.py               # create_app + lifespan (composition root)
+│   ├── app.py               # create_app + lifespan (composition root; reads Settings, passes plain values)
 │   ├── dependencies.py
-│   ├── middleware.py
+│   ├── middleware.py        # request id, body-size limit, latency finalization, record emission
+│   ├── mappers.py           # API schemas → RoutingRequest + ProviderRequest; message and image limits
 │   ├── errors.py
 │   ├── routes/{chat.py, models.py, health.py}
 │   └── schemas/{chat.py, models.py, errors.py, health.py}
@@ -366,7 +437,9 @@ src/intelliroute/
 │   ├── retry.py
 │   └── records.py
 ├── domain/
-│   ├── types.py
+│   ├── types.py             # enums
+│   ├── models.py            # entities loaded from configuration
+│   ├── routing_types.py     # per-request entities
 │   ├── registry.py
 │   ├── tokens.py
 │   ├── classification.py
@@ -376,17 +449,18 @@ src/intelliroute/
 │   ├── explanation.py
 │   ├── router.py
 │   ├── errors.py
-│   └── ports.py
+│   └── ports.py             # ModelExecutor, Clock, ProviderRequest
 └── infrastructure/
-    ├── logging.py
+    ├── logging.py           # JSON formatter, context filters, QueueHandler/QueueListener
     ├── config/{settings.py, schemas.py, loader.py}
     ├── security/key_store.py
     └── llm/{litellm_executor.py, mock_executor.py, composite_executor.py}
 tests/
 ├── conftest.py              # network guard, env isolation, app/client fixtures
+├── support/assertions.py    # shared no-leak assertion helper (prompt, user, key, hash markers)
 ├── fixtures/{models.test.yaml, models.empty.yaml, models.bench.yaml, routing.test.yaml,
 │             clients.test.yaml, classification_eval.yaml, classification_eval.holdout.sha256}
-├── unit/{domain/, application/, infrastructure/, test_layering.py}
+├── unit/{domain/, application/, infrastructure/, api/, test_layering.py}
 ├── integration/
 ├── contract/                # incl. OpenAI SDK compatibility test (in-process)
 ├── eval/                    # SC-004/SC-005 evaluation
@@ -395,12 +469,23 @@ tests/
 
 **Structure Decision**: a single project using the `src/` layout and one installable package,
 `intelliroute`. Its layer subpackages match the constitution's layering rules (Principle VII).
-Tests are split by level. No frontend or extra services.
+Domain types are split by concern into small modules (enums, configuration entities, per-request
+entities, ports), for a simple modular organization. Tests are split by level, with one shared
+assertion helper. User documentation lives in `README.md` and `docs/`. No frontend or extra
+services.
 
 ## Complexity Tracking
 
 | Violation / deviation | Why needed | Simpler / compliant alternative rejected because |
 |-----------------------|------------|-----------------------------------------------|
-| ~~Principle V: Prometheus metrics and Langfuse tracing not in the MVP~~ **Resolved, no longer a deviation** | Constitution v1.1.0 (ratified 2026-12-31) allows pre-production releases to defer metrics and tracing under four conditions, all met by spec FR-007.5. | N/A. **Remaining obligation**: a "Gateway metrics & tracing" feature spec must be created and completed before any production deployment that serves external traffic. Production observability is still required. |
-| Principle III: retry implemented in the application layer instead of LiteLLM `num_retries` | FR-009.4 needs an exact attempt count, transient-only retries, and a total time bound (R2). | LiteLLM's internal retries don't report attempts, and they retry other error classes. |
-| Constitution stack: PostgreSQL/SQLAlchemy for "persistent state (policies, tenants, model catalog)" | The MVP has no persistent state that it writes. The catalog, policies, and clients are read-only configuration, as the spec requires (FR-010) and the planning input directs ("do not introduce Redis or PostgreSQL"). | Adding a database would break NFR-013 (single application, no external database). This will be revisited with dynamic configuration and multi-tenant governance. |
+| ~~Principle V: Prometheus metrics and Langfuse tracing not in the MVP~~ **No longer a deviation, but conditional on Gate G1** | Constitution v1.1.0 (ratified 2026-12-31) allows pre-production releases to defer metrics and tracing under four conditions. Spec FR-007.5 meets conditions 1–3. Condition 4 needs the feature spec to be **tracked**: [specs/002-gateway-observability/spec.md](../002-gateway-observability/spec.md) exists but is **not yet committed** (tasks.md Gate G1). | N/A. **Remaining obligations**: commit the 002 spec before implementation starts (Gate G1), and complete feature 002 before any production deployment that serves external traffic. Production observability is still required. |
+
+**Approved deviations** (recorded at the project owner's direction on 2026-12-31; constitution
+Governance requires deviations to be justified and approved before merge):
+
+| # | Approved deviation | Constitution reference | Why needed | Simpler / compliant alternative rejected because | Conditions of approval |
+|---|--------------------|------------------------|------------|--------------------------------------------------|------------------------|
+| D-1 | **PostgreSQL persistence is deferred to a later phase.** | Technology Stack: PostgreSQL/SQLAlchemy for persistent state (policies, tenants, model catalog, usage/audit records) | The MVP writes no persistent state. The catalog, policies, and clients are read-only configuration (spec FR-010), routing records go to structured logs, and the planning input says not to introduce PostgreSQL. | A database would break NFR-013 (single application, no external database) and add infrastructure the MVP doesn't need. | Revisit with dynamic configuration, persistent audit records, or multi-tenant governance. The routing record stays JSON-serializable (spec NFR-014, check 1). |
+| D-2 | **Application-level retry orchestration is permitted only where required.** | Principle III (build on LiteLLM; don't reimplement its features) | Spec FR-009.4 and FR-006.3 need an exact attempt count, a closed list of retryable errors, `Retry-After` support, and a total request deadline (R2). | LiteLLM's internal retries don't report attempts, take no cross-attempt deadline, and can't be limited to the approved error list. | Limited to the single `RetryPolicy` in `application/retry.py`; no other component may add retries. |
+| D-3 | **Retry mechanisms must not duplicate LiteLLM's internal retry behavior.** | Principle III; Principle IV (bounded retries) | Stacked retries would multiply attempts beyond the approved maximum of 2 and break the deadline and attempt counting. | Not applicable; this condition limits D-2. | Every LiteLLM call passes `num_retries=0` and `max_retries=0`, and the Router is never used (R1, R2). T048 verifies the parameters. |
+| D-4 | **`client_id` serves as the tenant identifier for the single-organization MVP.** | Principle V ("tenant ID" in logs; each request attributable to a tenant) | The MVP serves one organization and has no separate tenant model (spec Assumptions). | A tenant entity would add multi-tenant governance, which is out of MVP scope. | `client_id` appears on every log entry after authentication and in every routing record (spec FR-007.5, NFR-011). Usage policies give no multi-tenant isolation guarantee. Revisit with multi-tenant governance. |

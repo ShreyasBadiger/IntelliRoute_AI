@@ -10,7 +10,9 @@ three groups:
 - **Configuration schemas** — Pydantic models in `intelliroute.infrastructure.config`.
 - **API schemas** — Pydantic models in `intelliroute.api.schemas`.
 
-Each boundary maps its validated input into domain objects (research R3).
+Each boundary maps its validated input into domain objects (research R3). For chat requests, the
+API layer (`api/mappers.py`) does the mapping, so the application and domain layers never see API
+schemas.
 
 ---
 
@@ -25,13 +27,16 @@ Each boundary maps its validated input into domain objects (research R3).
 | `ExclusionReason` | `policy_restricted`, `missing_capability`, `unavailable`, `not_configured_for_classification`, `context_window_exceeded` (listed in evaluation order, spec FR-005.2) |
 | `DecidingFactor` | `explicit_request`, `single_candidate`, `priority`, `cost_tiebreak`, `identifier_tiebreak` |
 | `ExecutionStatus` | `success`, `invalid_request`, `model_not_found`, `unsupported_capability`, `no_eligible_model`, `no_available_models`, `provider_timeout`, `provider_error`, `internal_error` (same values as spec FR-007.1) |
-| `ProviderErrorCategory` | `transient_timeout`, `transient`, `permanent` |
+| `ProviderErrorCategory` | `transient_timeout` (timeouts), `transient` (connection errors, rate limits, retryable 5xx), `permanent` (everything else). Only the first two are retried (research R12). |
 | `ProviderExecutionStatus` | `succeeded`, `timeout`, `transient_error`, `permanent_error`, `malformed_response`, `not_executed` |
 | `CredentialPolicy` | `required`, `optional` |
+| `MockBehaviorKind` | `echo`, `fixed`, `timeout`, `connection_error`, `transient`, `rate_limited`, `error`, `transient_then_success`, `no_usage`, `malformed` (spec FR-006.2) |
 
 The `authentication_error` status never appears in a RoutingRecord: requests that fail
 authentication get no routing record (FR-007.1 covers authenticated requests only). They are
-logged as a separate `auth_rejected` event that contains no key material.
+logged as a separate `auth_rejected` event that contains no key material. Requests rejected for
+body size (413) are rejected before authentication, so they get no routing record either. They
+are logged as a `request_rejected` event with no client identity and no body content.
 
 ---
 
@@ -55,7 +60,7 @@ One routable model, built from a validated `ModelConfig` (section 3.2) at startu
 | `priorities` | `Mapping[Classification, int]` | Values from 0 to 1000; higher means preferred. A classification that is left out makes the model ineligible for it (Clarification Q1). |
 | `allowed_policies` | `frozenset[str]` | Non-empty; every entry is a policy name defined in the registry. |
 | `timeout_s` | `float` | > 0. Inherits the global default when not set in config. |
-| `execution` | `ExecutionTarget` | `api_key_env: str or None`, `api_base: str or None`, `mock: MockBehavior or None`. Used only by infrastructure; never serialized to clients. |
+| `execution` | `ExecutionTarget` | `api_key_env: str or None`, `api_base: str or None`, `mock: MockBehavior or None`. Used only by infrastructure; never serialized to clients. `MockBehavior` = `kind: MockBehaviorKind`, `latency_ms: int ≥ 0` (simulated slowness), `fixed_content: str or None` (only with `fixed`), `retry_after_s: float ≥ 0 or None` (only with `rate_limited`). |
 
 ### 2.2 `ModelRegistry`
 
@@ -77,7 +82,9 @@ A container that is never changed after it is built.
 | `policies` | `frozenset[str]` | Every entry must exist in the registry's policies. |
 
 After authentication, the API layer hands only `ClientContext(client_id, policies)` to the inner
-layers. The hash never leaves the auth component.
+layers. The hash never leaves the auth component. `client_id` is also the tenant identifier for
+the single-organization MVP. The plaintext key is never stored. A presented key shorter than 22
+characters is rejected before hashing (spec FR-002.5).
 
 ### 2.4 `RoutingRules` (from `routing.yaml`)
 
@@ -99,8 +106,10 @@ with no duplicates.
 
 ### 2.5 `RoutingRequest` (per request)
 
-The parts of a chat request that the domain is allowed to see. It is built in the application
-layer from the API schema.
+The parts of a chat request that the domain is allowed to see. It is built in the **API layer**
+(`api/mappers.py`) from the validated API schema, after the configurable message and image
+limits are checked (spec FR-001.8). The only message content it carries is `user_texts`, for
+keyword rules. It never carries the `user` field.
 
 | Field | Type | Notes |
 |-------|------|-------|
@@ -166,23 +175,33 @@ not as a count). The only model id that appears is the selected model.
 
 `message: AssistantMessage` (role, content, and tool_calls, passed through unchanged),
 `finish_reason: str`, `usage: TokenUsage or None` (`prompt_tokens`, `completion_tokens`,
-`total_tokens`), `provider_latency_ms: float`, `provider_response_id: str or None`.
+`total_tokens`), `provider_latency_ms: float` (this one attempt only),
+`provider_response_id: str or None`.
 
 ### 2.10 `ProviderError` (raised by the executor)
 
-`category: ProviderErrorCategory`, `status_code: int or None`, `error_class: str`. It never
-carries provider message text.
+`category: ProviderErrorCategory`, `status_code: int or None`, `error_class: str`,
+`retry_after_s: float or None` (the provider's `Retry-After` in seconds, when available and
+parseable; never negative). It never carries provider message text.
 
 ### 2.11 `RoutingRecord`
 
-The per-request metadata from FR-007. It is emitted as one structured log event and also
-projected into the response.
+The per-request metadata from FR-007.
+- **Assembly and emission**: the application layer assembles the record. The request middleware
+  finalizes its latency fields after the response is prepared and emits it as exactly one
+  `routing_decision` structured log event (research R20). A subset is projected into the response.
+- **Pre-service failures**: if an authenticated request fails before the service runs (for
+  example, a 400 from schema validation or the message and image limits), the error handler
+  assembles a minimal record (request id, client id, status, and the requested model if it was
+  parsed).
+- **Serialization**: `to_log_dict()` returns a JSON-serializable `dict` that round-trips through
+  `json.dumps`/`json.loads` without loss (spec NFR-014, check 1).
 
 | Field | Type | Present |
 |-------|------|---------|
 | `request_id` | `str` (`req_` + 26-char ULID-like or uuid4 hex) | always |
-| `client_id` | `str` | always |
-| `requested_model` | `str` | always |
+| `client_id` | `str` (also the tenant identifier) | always |
+| `requested_model` | `str` | always (empty if the body couldn't be parsed) |
 | `classification` | `Classification or None` | once classified |
 | `matched_rules` | `list[str]` | once classified |
 | `required_capabilities` | `list[Capability]` | once resolved |
@@ -195,21 +214,26 @@ projected into the response.
 | `attempts` | `int` | 0 if never executed |
 | `provider_execution_status` | `ProviderExecutionStatus` | always (`not_executed` if no provider call was made) |
 | `provider_status_code` | `int or None` | when the provider returned an HTTP status |
-| `latency_ms` | `float` | always (total time in the gateway) |
-| `provider_latency_ms` | `float or None` | once executed |
+| `latency_ms` | `float` | always. Set by the middleware: from request arrival until the response is prepared (spec SC-009); excludes the record write. |
+| `provider_latency_ms` | `float` | always (0 if never executed). The whole provider-execution phase: all attempts plus retry waits. |
+| `overhead_ms` | `float` | always. Set by the middleware: `latency_ms − provider_latency_ms`. |
 | `usage` | `TokenUsage or None` | when the provider reports it |
 | `estimated_cost_usd` | `str (Decimal) or None` | when usage is known |
 | `status` | `ExecutionStatus` | always |
 
 Must never contain prompt content, response content, API keys, key hashes, `api_key_env`
-values, or `api_base`.
+values, `api_base`, or the client-supplied `user` value (spec FR-001.9, FR-007.4).
 
 **State transitions** (per request):
 
 ```text
-received ─auth fail→ [auth_rejected event, no record]
-   │auth ok
-validated ─schema/unsupported param→ status=invalid_request
+received ─body > max_request_bytes→ 413 payload_too_large [request_rejected event, no record]
+   │
+authenticated? ─no→ 401 [auth_rejected event, no record]
+   │yes (ClientContext stored on the request)
+validated ─schema/unsupported param/message or image limit→ status=invalid_request (400, minimal record)
+   │
+mapped to domain objects in the API layer (RoutingRequest + ProviderRequest)
    │
 classified → capabilities resolved
    │
@@ -223,12 +247,30 @@ steps 3–5 ─none remain→ status=no_eligible_model (503)
    │
 selected
    │
-executing ⟲ (retry same model on transient, attempts ≤ 1 + retry_count)
+executing ⟲ same model; retry only transient errors; attempts ≤ 1 + retry_count;
+   │        wait = max(backoff, Retry-After); never past the total request deadline
    ├─ success → status=success
    ├─ timeout on final attempt → status=provider_timeout
    └─ other failure → status=provider_error
 (any unexpected exception) → status=internal_error (500)
+   │
+response prepared → middleware sets latency_ms and overhead_ms → emits routing_decision
 ```
+
+### 2.12 `ProviderRequest` (per request; defined in `domain/ports.py`)
+
+The payload that the application layer passes to the `ModelExecutor` port. The API layer builds
+it alongside `RoutingRequest`. Routing logic (classification, eligibility, ranking) never reads
+it.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `messages` | `tuple[Mapping[str, Any], ...]` | Full messages, unchanged, including tool calls and image parts when enabled. This is the only full-content carrier. |
+| `params` | `Mapping[str, Any]` | The forwarded parameters from spec FR-001.6 that the client actually set (for example `temperature`, `max_tokens`, `response_format`, `tools`, `tool_choice`, `stop`, `seed`). Unknown fields never appear here. |
+| `user` | `str or None` | Forwarded to the provider unchanged. Never logged or copied elsewhere (spec FR-001.9). |
+
+The per-attempt timeout is passed to `ModelExecutor.execute(model, request, timeout_s)` as a
+separate argument (research R2).
 
 ---
 
@@ -245,13 +287,20 @@ The authoritative field-level description is in
 | `INTELLIROUTE_MODELS_FILE` | `models_file: Path` | `config/models.yaml` |
 | `INTELLIROUTE_ROUTING_FILE` | `routing_file: Path` | `config/routing.yaml` |
 | `INTELLIROUTE_CLIENTS_FILE` | `clients_file: Path` | *(required; no default)* |
-| `INTELLIROUTE_DEFAULT_TIMEOUT_S` | `default_timeout_s: float` | `30.0` (> 0) |
-| `INTELLIROUTE_RETRY_COUNT` | `retry_count: int` | `1` (0–2) |
+| `INTELLIROUTE_DEFAULT_TIMEOUT_S` | `default_timeout_s: float` | `30.0` (> 0); per-attempt timeout |
+| `INTELLIROUTE_RETRY_COUNT` | `retry_count: int` | `2` (0–2); retries after the first attempt |
+| `INTELLIROUTE_RETRY_BACKOFF_BASE_S` | `retry_backoff_base_s: float` | `0.5` (≥ 0); delay before retry *n* = base × 2^(n−1) |
+| `INTELLIROUTE_TOTAL_DEADLINE_S` | `total_deadline_s: float` | `60.0` (> 0); total request deadline (spec FR-006.3) |
+| `INTELLIROUTE_MAX_REQUEST_BYTES` | `max_request_bytes: int` | `1048576` (> 0); body-size limit (spec FR-001.8) |
+| `INTELLIROUTE_MAX_MESSAGES` | `max_messages: int` | `256` (≥ 1) |
+| `INTELLIROUTE_MAX_IMAGES` | `max_images: int` | `0` (≥ 0); 0 disables image inputs |
 | `INTELLIROUTE_LOG_LEVEL` | `log_level: str` | `INFO` |
 | `INTELLIROUTE_HOST` / `INTELLIROUTE_PORT` | | `0.0.0.0` / `8000` |
 
 Provider credentials are read from whatever environment variable names the models file declares
-(for example `OPENAI_API_KEY`). They are never fields of `Settings`.
+(for example `OPENAI_API_KEY`). They are never fields of `Settings`. `Settings` is read only in
+the composition root (`api/app.py`), which passes plain values to the application layer
+(`RetryPolicy`) and the API layer (middleware and mapper limits).
 
 ### 3.2 `ModelsFile` → `ModelConfig`
 
@@ -268,7 +317,7 @@ ModelConfig {
   enabled: bool=true, priorities: dict[Classification, int 0..1000] (non-empty),
   allowed_policies: list[str] (non-empty, ⊆ policies),
   timeout_s: float>0 | null, api_key_env: ENV_NAME | null, api_base: HttpUrl | null,
-  mock: { behavior: enum, latency_ms: int>=0, fixed_content: str|null } | null  (only if provider=mock)
+  mock: { behavior: MockBehaviorKind, latency_ms: int>=0, fixed_content: str|null, retry_after_s: float>=0|null } | null  (only if provider=mock; retry_after_s only with behavior=rate_limited)
 }
 ```
 
@@ -295,7 +344,11 @@ Checks that span several fields:
 
 ### 3.3 `RoutingFile`
 
-Mirrors `RoutingRules` (section 2.4). `version: 1`.
+Mirrors `RoutingRules` (section 2.4), plus:
+
+| Field | Type | Rules |
+|-------|------|-------|
+| `RoutingFile.version` | `int` | Must equal `1`. Any other value fails startup. |
 
 ### 3.4 `ClientsFile` → `ClientConfig`
 
@@ -303,6 +356,10 @@ Mirrors `RoutingRules` (section 2.4). `version: 1`.
 ClientsFile { version: 1, clients: list[ClientConfig] }
 ClientConfig { client_id, key_sha256: str (^[0-9a-f]{64}$), enabled: bool=true, policies: list[str] (non-empty) }
 ```
+
+| Field | Type | Rules |
+|-------|------|-------|
+| `ClientsFile.version` | `int` | Must equal `1`. Any other value fails startup. |
 
 Checks that span several files: client ids are unique, `key_sha256` values are unique, and every
 client policy exists in `ModelsFile.policies`. Because of the last check, clients are validated
@@ -317,22 +374,40 @@ the schemas.
 
 | Schema | Purpose |
 |--------|---------|
-| `ChatCompletionRequest` | `model` (required), `messages` (min length 1), and the supported parameter set from spec FR-001.6. Supported parameters are validated and forwarded; any other field is ignored and not forwarded. `stream=true` and `n` > 1 are rejected. |
+| `ChatCompletionRequest` | `model` (required), `messages` (min length 1), and the supported parameter set from spec FR-001.6. Supported parameters are validated and forwarded; any other field is ignored and not forwarded. Field rules are listed below. |
 | `ChatMessage` | `role` ∈ {`system`, `developer`, `user`, `assistant`, `tool`}; `content`: a string, a list of `text` / `image_url` parts, or null (assistant with tool_calls); `name`, `tool_calls`, `tool_call_id`. |
 | `ChatCompletionResponse` | OpenAI `chat.completion` object plus the `intelliroute: RoutingMetadata` extension. |
-| `RoutingMetadata` | `request_id`, `selected_model`, `provider`, `classification`, `required_capabilities`, `deciding_factor`, `routing_reason`, `attempts`, `latency_ms`, `provider_latency_ms`, `estimated_cost_usd`. |
-| `ErrorResponse` | `{"error": {"message", "type", "code", "param", "request_id"}}`. The `code` values and their HTTP statuses are listed in spec FR-009.2. |
+| `RoutingMetadata` | `request_id`, `selected_model`, `provider`, `classification`, `required_capabilities`, `deciding_factor`, `routing_reason`, `attempts`, `latency_ms`, `provider_latency_ms`, `estimated_cost_usd`. `latency_ms` here is provisional: the body is built before the middleware's final measurement, and `RoutingRecord.latency_ms` is the authoritative value. Never contains the `user` value. |
+| `ErrorResponse` | `{"error": {"message", "type", "code", "param", "request_id"}}`. Field rules are listed below. |
 | `ModelList` / `ModelInfo` | OpenAI `list` / `model` objects, plus the `intelliroute` extension (provider, capabilities, context_window, pricing, available, priorities). Contains authorized models only (spec FR-001.5). |
 | `HealthResponse` | `status`, `models_total`, `models_available`, `version`. |
 
-Request validation rules (failures → 400 `invalid_request_error`, with `param` set to the field
-path):
+**`ChatCompletionRequest` field rules.** A schema failure returns 400 `invalid_request` with
+`param` set to the field path. The `user` value is never echoed.
 
-- `messages` is not empty, and at least one `user` message has non-blank text content.
-- `role` is a known value.
-- `stream` is absent or false.
-- `temperature` is from 0 to 2, `top_p` is from 0 to 1, and `n` = 1 (the MVP doesn't support
-  `n` > 1).
-- `max_tokens` and `max_completion_tokens` are > 0.
-- `response_format.type` ∈ {`text`, `json_object`, `json_schema`}.
-- `tools[].type` = `function`.
+| Field | Rule |
+|-------|------|
+| `ChatCompletionRequest.model` | Required string: `auto` or a model id. An id that doesn't match an authorized model yields 404 (spec FR-001.3). |
+| `ChatCompletionRequest.messages` | Required list, length ≥ 1; at least one `user` message has non-blank text content. The configurable maximum count (default 256) is checked in the API mapper, not in the schema (spec FR-001.8). |
+| `ChatCompletionRequest.stream` | Optional; must be absent or `false`. |
+| `ChatCompletionRequest.temperature` | Optional number, 0 ≤ value ≤ 2. |
+| `ChatCompletionRequest.top_p` | Optional number, 0 ≤ value ≤ 1. |
+| `ChatCompletionRequest.n` | Optional; must be absent or `1`. |
+| `ChatCompletionRequest.max_tokens` | Optional integer > 0. |
+| `ChatCompletionRequest.max_completion_tokens` | Optional integer > 0. |
+| `ChatCompletionRequest.response_format` | Optional object; `type` ∈ {`text`, `json_object`, `json_schema`}. |
+| `ChatCompletionRequest.tools` | Optional list; every item has `type` = `function` and a `function` object. |
+| `ChatCompletionRequest.user` | Optional string. Copied only into `ProviderRequest.user` (spec FR-001.9). |
+
+Image parts (`image_url`) are valid in the schema. The configurable image limit (default 0) is
+checked in the API mapper (spec FR-001.8).
+
+**`ErrorResponse` field rules.**
+
+| Field | Rule |
+|-------|------|
+| `ErrorResponse.message` | Human-readable. Never contains provider messages, stack traces, credentials, or submitted values. |
+| `ErrorResponse.type` | Equals `code`, except `authentication_error` (401) and `invalid_request_error` (400, 413). |
+| `ErrorResponse.code` | One of: `invalid_api_key` (401), `payload_too_large` (413), `invalid_request` (400), `model_not_found` (404), `unsupported_capability` (422), `no_eligible_model` (403 or 503), `no_available_models` (503), `provider_timeout` (504), `provider_error` (502), `internal_error` (500). See spec FR-009.2. |
+| `ErrorResponse.param` | The field path for 400 errors (for example `messages` or `messages[2].content[0]`), `model` for 404 `model_not_found`, otherwise null. |
+| `ErrorResponse.request_id` | Always present; equals the `X-IntelliRoute-Request-Id` header. |

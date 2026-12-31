@@ -13,7 +13,10 @@ description: "Dependency-ordered implementation tasks for the Intelligent Multi-
 **Prerequisites**: plan.md (required), spec.md (required for user stories), research.md, data-model.md, contracts/
 
 **Governance**: constitution v1.1.0. Principle V is satisfied by the phased-adoption clause
-(spec FR-007.5). Prometheus and Langfuse are **not** part of these tasks.
+(spec FR-007.5) once Pre-Implementation Gate G1 holds. Prometheus and Langfuse are **not** part of
+these tasks; they belong to the deferred feature
+[specs/002-gateway-observability/spec.md](../002-gateway-observability/spec.md). The approved
+deviations D-1 to D-4 are recorded in plan.md Complexity Tracking.
 
 **Tests**: Required. The spec requires them (NFR-009, NFR-010, SC-003 to SC-010) and so does
 constitution Principle VI. Within each milestone, write the test tasks first and confirm they
@@ -49,6 +52,25 @@ relative to the repository root.
 
 ---
 
+## Pre-Implementation Gates
+
+These conditions MUST hold **before T001 starts** and stay true until this feature is merged.
+They are prerequisites, not tasks, so they have no task ID and are not performed during
+implementation.
+
+| Gate | Requirement | Source | Status |
+|------|-------------|--------|--------|
+| G1 | The tracked metrics-and-tracing feature specification `specs/002-gateway-observability/spec.md` ("Gateway Metrics and Distributed Tracing") exists **and is committed to the repository**, so it is tracked. Verify with `git ls-files specs/002-gateway-observability/spec.md`, which must print the path. | Constitution v1.1.0 Principle V, phased-adoption condition 4; plan.md Constitution Check row V | ⏳ **Not yet satisfied** (checked 2026-12-31): the file exists in the working tree but is **untracked**. Commit it, then update this status. |
+
+- Don't start T001 until G1 is satisfied.
+- If G1 stops holding (the file is deleted or renamed, or the feature is abandoned without a
+  replacement), **stop implementation**. Without it, the constitution no longer allows this MVP
+  to defer Prometheus and Langfuse.
+- *Completing* feature 002 is **not** a prerequisite for this MVP. It is required before any
+  production deployment that serves external traffic.
+
+---
+
 ## Phase 1: Setup — Milestone 1 (Project Foundation, part 1)
 
 **Purpose**: Turn the `uv init` scaffold into the planned project, with tooling and test
@@ -65,17 +87,19 @@ safeguards.
 - [ ] T004 Create the package and test skeleton from plan.md §Project Structure, with empty `__init__.py` files:
   - `src/intelliroute/__init__.py` (with `__version__`);
   - `src/intelliroute/{api,api/routes,api/schemas,application,domain,infrastructure,infrastructure/config,infrastructure/security,infrastructure/llm}/__init__.py`;
-  - test directories `tests/{unit/domain,unit/application,unit/infrastructure,unit/api,integration,contract,eval,perf,fixtures}`.
+  - test directories `tests/{support,unit/domain,unit/application,unit/infrastructure,unit/api,integration,contract,eval,perf,fixtures}`;
+  - an empty `docs/` directory, for T079–T081.
 
   Depends on T001.
-- [ ] T005 [P] Update `.gitignore` to ignore `.env`, `config/clients*.yaml` except `!config/clients.example.yaml`, `.venv`, `.mypy_cache`, `.ruff_cache`, and `.pytest_cache`. Create `.env.example` with every variable from contracts/configuration.md §4: the `INTELLIROUTE_*` defaults, plus `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` left empty. Outcome: `git status` never shows `.env` or a real clients file (NFR-008).
+- [ ] T005 [P] Update `.gitignore` to ignore `.env`, `config/clients*.yaml` except `!config/clients.example.yaml`, `.venv`, `.mypy_cache`, `.ruff_cache`, and `.pytest_cache`. Create `.env.example` with every variable from contracts/configuration.md §4: the `INTELLIROUTE_*` defaults (including `INTELLIROUTE_RETRY_COUNT=2`, `INTELLIROUTE_RETRY_BACKOFF_BASE_S=0.5`, `INTELLIROUTE_TOTAL_DEADLINE_S=60`, `INTELLIROUTE_MAX_REQUEST_BYTES=1048576`, `INTELLIROUTE_MAX_MESSAGES=256`, `INTELLIROUTE_MAX_IMAGES=0`), plus `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `GEMINI_API_KEY` left empty. Outcome: `git status` never shows `.env` or a real clients file (NFR-008).
 - [ ] T006 [P] Create `tests/conftest.py` with an autouse fixture (research R18). It patches `socket.socket.connect` to raise for any non-loopback address, and it unsets `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, and every `INTELLIROUTE_*` variable. Add `tests/unit/test_network_guard.py`, which proves that a connection to a public IP raises and loopback is allowed. Outcome: SC-010 and NFR-010 are enforced for the whole suite. Depends on T004.
 - [ ] T007 [P] Create `tests/unit/test_layering.py`. It walks the modules under `src/intelliroute/` with `ast` and asserts the plan.md §Architecture dependency rule:
-  - `domain` imports only the standard library and `intelliroute.domain`;
-  - `application` doesn't import `fastapi`, `litellm`, `pydantic`, or `intelliroute.infrastructure`;
-  - only `infrastructure/llm` imports `litellm`.
+  - `domain` imports only the standard library and `intelliroute.domain`, and explicitly not `intelliroute.api`, `intelliroute.application`, or `intelliroute.infrastructure`;
+  - `application` imports only the standard library, `intelliroute.domain`, and `intelliroute.application`, and explicitly not `intelliroute.api`, `intelliroute.infrastructure`, `fastapi`, `starlette`, `pydantic`, `pydantic_settings`, or `litellm`;
+  - only `infrastructure/llm` imports `litellm`;
+  - the direction stays `api → application → domain ← infrastructure`, so no module imports `intelliroute.api` except other `intelliroute.api` modules and `intelliroute.main`.
 
-  Depends on T004.
+  Each forbidden import gets its own failing-case test, using a temporary module written to `tmp_path`. This covers spec NFR-014 checks 2 and 3. Depends on T004.
 
 **Checkpoint**: The project installs, the tooling runs, and the safety tests pass.
 
@@ -90,10 +114,10 @@ factory with the health endpoint. Every later milestone needs these.
 
 ### Domain foundations
 
-- [ ] T008 [P] Define the domain enums in `src/intelliroute/domain/types.py` as `enum.StrEnum`, using exactly the values in data-model.md §1: `Classification`, `Capability`, `Provider`, `AvailabilityReason`, `ExclusionReason`, `DecidingFactor`, `ExecutionStatus`, `ProviderErrorCategory`, `ProviderExecutionStatus`, `CredentialPolicy`. Keep the `ExclusionReason` members in evaluation order.
+- [ ] T008 [P] Define the domain enums in `src/intelliroute/domain/types.py` as `enum.StrEnum`, using exactly the values in data-model.md §1: `Classification`, `Capability`, `Provider`, `AvailabilityReason`, `ExclusionReason`, `DecidingFactor`, `ExecutionStatus`, `ProviderErrorCategory`, `ProviderExecutionStatus`, `CredentialPolicy`, `MockBehaviorKind`. Keep the `ExclusionReason` members in evaluation order.
 - [ ] T009 [P] Define frozen dataclasses for the configured entities in `src/intelliroute/domain/models.py`:
   - `ModelDefinition`, citing data-model.md `ModelDefinition.model_id`, `.provider`, `.provider_model`, `.capabilities`, `.context_window`, `.input_price_per_mtok`, `.output_price_per_mtok`, `.available`, `.availability_reason`, `.priorities`, `.allowed_policies`, `.timeout_s`, `.execution`;
-  - `ExecutionTarget` and `MockBehavior` (the `ModelDefinition.execution` sub-fields);
+  - `ExecutionTarget` and `MockBehavior` (the `ModelDefinition.execution` sub-fields: `MockBehavior.kind`, `.latency_ms`, `.fixed_content`, `.retry_after_s`);
   - `ApiClient`, citing `ApiClient.client_id`, `.key_sha256`, `.enabled`, `.policies`;
   - `ClientContext(client_id, policies)` (data-model §2.3);
   - `RoutingRules`, citing `RoutingRules.moderate_min_tokens`, `.moderate_min_turns`, `.complex_min_tokens`, `.complex_min_turns`, `.long_context_min_tokens`, `.default_output_reserve_tokens`, `.reasoning_keywords`, `.extraction_keywords`, `.classification_capabilities`.
@@ -108,9 +132,14 @@ factory with the health endpoint. Every later milestone needs these.
   - `TokenUsage` and `AssistantMessage`.
 
   Depends on T008, T009.
-- [ ] T011 [P] Define the domain errors in `src/intelliroute/domain/errors.py`: `NoAvailableModelsError`, `ModelNotFoundError`, `NoAuthorizedModelsError`, `UnsupportedCapabilityError(unsatisfied)`, `NoEligibleModelError(excluded_counts)` (data-model §2.8 error table), and `ProviderError`, citing data-model.md `ProviderError.category`, `.status_code`, `.error_class`. Error messages must never carry provider text or model ids other than the one requested. Depends on T008.
+- [ ] T011 [P] Define the domain errors in `src/intelliroute/domain/errors.py`: `NoAvailableModelsError`, `ModelNotFoundError`, `NoAuthorizedModelsError`, `UnsupportedCapabilityError(unsatisfied)`, `NoEligibleModelError(excluded_counts)` (data-model §2.8 error table), and `ProviderError`, citing data-model.md `ProviderError.category`, `.status_code`, `.error_class`, `.retry_after_s`. Error messages must never carry provider text or model ids other than the one requested. Depends on T008.
 - [ ] T012 Implement `ModelRegistry` in `src/intelliroute/domain/registry.py`, citing data-model.md `ModelRegistry.models` and `ModelRegistry.policies`. Methods: `get(model_id)`, `available_count()`, `authorized_for(policies)`. Sort the models by `model_id` when the registry is built, and allow an empty registry. Depends on T009.
-- [ ] T013 [P] Define the `ModelExecutor` protocol (`async execute(model: ModelDefinition, request: ProviderRequest) -> ExecutionResult`, raises `ProviderError`) and a `Clock` protocol in `src/intelliroute/domain/ports.py`. `ProviderRequest` holds the messages plus the forwarded parameters from spec FR-001.6. Depends on T010, T011.
+- [ ] T013 [P] Define the ports in `src/intelliroute/domain/ports.py`:
+  - the `ModelExecutor` protocol: `async execute(model: ModelDefinition, request: ProviderRequest, timeout_s: float) -> ExecutionResult`, which raises `ProviderError`;
+  - the `Clock` protocol: `monotonic() -> float` and `async sleep(seconds: float)`, so retry and deadline logic can be tested with a fake clock. Also a `SystemClock` default built on `time.monotonic` and `asyncio.sleep` (standard library only);
+  - the frozen `ProviderRequest` dataclass, citing data-model.md `ProviderRequest.messages`, `.params`, `.user`. It is the only full-content carrier, passed to the executor without being read by routing logic.
+
+  Depends on T010, T011.
 - [ ] T014 [P] Write `tests/unit/domain/test_registry.py`:
   - the registry is sorted regardless of input order;
   - an empty registry works (`available_count() == 0`);
@@ -121,39 +150,53 @@ factory with the health endpoint. Every later milestone needs these.
 
 ### Settings and logging (Milestone 1)
 
-- [ ] T015 [P] Implement `Settings` in `src/intelliroute/infrastructure/config/settings.py` using pydantic-settings with prefix `INTELLIROUTE_` and `.env` support, citing data-model.md `Settings.models_file`, `.routing_file`, `.clients_file`, `.default_timeout_s`, `.retry_count`, `.log_level`, `.host`, `.port`. Depends on T004.
+- [ ] T015 [P] Implement `Settings` in `src/intelliroute/infrastructure/config/settings.py` using pydantic-settings with prefix `INTELLIROUTE_` and `.env` support, citing data-model.md `Settings.models_file`, `.routing_file`, `.clients_file`, `.default_timeout_s`, `.retry_count`, `.retry_backoff_base_s`, `.total_deadline_s`, `.max_request_bytes`, `.max_messages`, `.max_images`, `.log_level`, `.host`, `.port`. Only the composition root (`api/app.py`) reads `Settings`. Depends on T004.
 - [ ] T016 [P] Implement structured logging in `src/intelliroute/infrastructure/logging.py` (research R14):
   - a JSON-lines formatter (`timestamp`, `level`, `logger`, `event`, extra fields);
-  - a `request_id` context variable plus a filter that stamps it on every record;
-  - `configure_logging(level)`, which installs a single root handler.
+  - `request_id` and `client_id` context variables, plus a filter that stamps them on each record as it is created;
+  - `configure_logging(level) -> QueueListener`, which installs a single root `logging.handlers.QueueHandler` over an unbounded `queue.SimpleQueue`, and returns a `logging.handlers.QueueListener` that owns the real console handler and does the writing on its own thread. Console and file writes never block the async request path.
 
-  Depends on T004.
-- [ ] T017 [P] Write `tests/unit/infrastructure/test_settings.py`: defaults; `retry_count` outside 0–2 is rejected; `default_timeout_s <= 0` is rejected; a missing `clients_file` raises. Depends on T015.
-- [ ] T018 [P] Write `tests/unit/infrastructure/test_logging.py`: each record is exactly one parseable JSON object; `request_id` is present inside a context and absent outside it; extra fields are serialized; after configuration there is exactly one handler. Depends on T016.
+  The caller starts and stops the listener (T027). Depends on T004.
+- [ ] T017 [P] Write `tests/unit/infrastructure/test_settings.py`:
+  - defaults: retry 2, backoff 0.5, deadline 60, body 1,048,576, messages 256, images 0;
+  - `retry_count` outside 0–2 is rejected;
+  - `default_timeout_s` ≤ 0, `total_deadline_s` ≤ 0, `retry_backoff_base_s` < 0, `max_request_bytes` ≤ 0, `max_messages` < 1, and `max_images` < 0 are rejected;
+  - a missing `clients_file` raises.
+
+  Depends on T015.
+- [ ] T018 [P] Write `tests/unit/infrastructure/test_logging.py`:
+  - each record is exactly one parseable JSON object;
+  - `request_id` and `client_id` are present inside a context and absent outside it;
+  - extra fields are serialized;
+  - after configuration the root logger has exactly one handler, and it is a `QueueHandler`;
+  - logging from a coroutine doesn't call the console handler on the event-loop thread (checked with a recording handler that notes its thread id);
+  - stopping the listener flushes every queued record.
+
+  Depends on T016.
 
 ### Model registry configuration (Milestone 2)
 
 - [ ] T019 [P] Create the test fixtures listed in plan.md §Project Structure:
-  - `tests/fixtures/models.test.yaml`: at least 8 mock models across all classifications, capabilities, availability states, and 3 policies, including tie cases on priority and cost;
+  - `tests/fixtures/models.test.yaml`: at least 8 mock models across all classifications, capabilities, availability states, and 3 policies, including tie cases on priority and cost. It also has one mock model for each `MockBehaviorKind` (data-model.md `MockBehavior.kind`), including `connection_error`, `transient`, and `rate_limited` with `retry_after_s`, plus one slow model with `latency_ms`;
   - `tests/fixtures/models.empty.yaml` (`models: []`);
   - `tests/fixtures/routing.test.yaml` (defaults);
   - `tests/fixtures/clients.test.yaml`: one client per policy profile, one disabled client, and one client authorized for no model.
 
-  Document the plaintext test keys in a comment in `tests/conftest.py`. Depends on T004.
+  Test keys are random strings of at least 22 characters (spec FR-002.5), documented in a comment in `tests/conftest.py`. Depends on T004.
 - [ ] T020 Write `tests/unit/infrastructure/test_config_schemas.py`, with **one failing test for each rejection rule** in contracts/configuration.md §1, §2, and §3:
   - duplicate id, missing `chat`, unknown capability, provider, or classification, negative price, `context_window <= 0`, empty priorities or allowed_policies, undeclared policy;
-  - `api_key_env` missing for openai, anthropic, or gemini; `api_base` missing for vllm, or containing userinfo or a query string; a `mock` block on a non-mock provider; `mock` under `providers`; a bad `credentials` value; a required vllm model without `api_key_env`;
+  - `api_key_env` missing for openai, anthropic, or gemini; `api_base` missing for vllm, or containing userinfo or a query string; a `mock` block on a non-mock provider; `retry_after_s` on a mock behavior other than `rate_limited`; `mock` under `providers`; a bad `credentials` value; a required vllm model without `api_key_env`;
   - a literal `api_key` field; secret-looking values;
-  - routing threshold ordering and keyword rules;
-  - clients: duplicate id or hash, bad hash format, unknown policy.
+  - routing threshold ordering and keyword rules; a `routing.yaml` `version` other than 1;
+  - clients: duplicate id or hash, bad hash format, unknown policy; a clients file `version` other than 1.
 
   Also assert that an empty `models: []` is valid and that error text names the file, entry index, id, and field path but never the offending value. Depends on T019.
 - [ ] T021 Implement the configuration schemas in `src/intelliroute/infrastructure/config/schemas.py` (Pydantic v2, `extra="forbid"`, `frozen=True`):
   - `ModelsFile`, citing data-model.md `ModelsFile.version`, `.policies`, `.providers`, `.models`;
   - `ProviderConfig` (`credentials: CredentialPolicy`);
-  - `ModelConfig` and its sub-models, citing data-model.md `ModelConfig.id`, `.provider`, `.provider_model`, `.capabilities`, `.context_window`, `.pricing`, `.enabled`, `.priorities`, `.allowed_policies`, `.timeout_s`, `.api_key_env`, `.api_base`, `.mock`;
-  - `RoutingFile`, mirroring the `RoutingRules` fields;
-  - `ClientsFile` and `ClientConfig`, citing `ClientConfig.client_id`, `.key_sha256`, `.enabled`, `.policies`.
+  - `ModelConfig` and its sub-models, citing data-model.md `ModelConfig.id`, `.provider`, `.provider_model`, `.capabilities`, `.context_window`, `.pricing`, `.enabled`, `.priorities`, `.allowed_policies`, `.timeout_s`, `.api_key_env`, `.api_base`, `.mock` (with `MockBehavior.kind` restricted to the `MockBehaviorKind` values);
+  - `RoutingFile`, mirroring the `RoutingRules` fields, and citing data-model.md `RoutingFile.version`;
+  - `ClientsFile` and `ClientConfig`, citing data-model.md `ClientsFile.version` and `ClientConfig.client_id`, `.key_sha256`, `.enabled`, `.policies`.
 
   Implement the multi-field checks and the secret-pattern scan from data-model §3.2 and research R10. Makes T020 pass. Depends on T008, T020.
 - [ ] T022 Write `tests/unit/infrastructure/test_config_loader.py`:
@@ -175,27 +218,33 @@ factory with the health endpoint. Every later milestone needs these.
   - `config/models.yaml`: the real-provider example; OpenAI declared `credentials: required`, as quickstart S15 expects;
   - `config/models.mock.yaml`: mock models covering every classification, capability, policy, and mock behavior, including `mock-general`, `mock-timeout` (`timeout`), and `mock-flaky` (`transient_then_success`), which quickstart S7, S10, and S11 use;
   - `config/routing.yaml` (defaults);
-  - `config/clients.example.yaml`: the hash of `ir_dev_local_only_key` only.
+  - `config/clients.example.yaml`: one placeholder entry whose `key_sha256` matches no real key, plus comments explaining how to generate a key of at least 128 bits and put its hash in the git-ignored `config/clients.local.yaml`. **No usable key is shipped** (spec FR-002.5).
 
-  Add `tests/unit/infrastructure/test_shipped_config.py`, which loads `models.mock.yaml` + `routing.yaml` + `clients.example.yaml` successfully with no credentials set. Depends on T023.
+  Add `tests/unit/infrastructure/test_shipped_config.py`. It loads `models.mock.yaml` + `routing.yaml` + `clients.example.yaml` successfully with no credentials set, and asserts that no committed file or document contains a plaintext key whose hash appears in a shipped clients file. Depends on T023.
 
 ### App factory and health endpoint (Milestone 1)
 
-- [ ] T025 [P] Define the API schemas `HealthResponse` (data-model.md `HealthResponse.status`, `.models_total`, `.models_available`, `.version`) in `src/intelliroute/api/schemas/health.py`, and `ErrorResponse` (data-model.md `ErrorResponse`; `type`/`code` values from spec FR-009.2 and the contracts/openapi.yaml `ErrorResponse` enums) in `src/intelliroute/api/schemas/errors.py`. Depends on T004.
-- [ ] T026 [P] Implement the request middleware in `src/intelliroute/api/middleware.py`:
-  - generates the request id per data-model.md `RoutingRecord.request_id` and stores it in the logging context variable;
-  - measures total latency;
-  - sets `X-IntelliRoute-Request-Id` on **every** response, including 401, 4xx, and 500 (spec FR-007.5).
+- [ ] T025 [P] Define the API schemas `HealthResponse` (data-model.md `HealthResponse.status`, `.models_total`, `.models_available`, `.version`) in `src/intelliroute/api/schemas/health.py`, and `ErrorResponse` in `src/intelliroute/api/schemas/errors.py`, citing data-model.md `ErrorResponse.message`, `.type`, `.code`, `.param`, `.request_id`. `ErrorResponse.code` is restricted to the values listed there and in spec FR-009.2, including `payload_too_large`; `type` follows the data-model rule. Depends on T004.
+- [ ] T026 [P] Implement pure-ASGI request middleware in `src/intelliroute/api/middleware.py` (research R20, R21):
+  - **Request id**: generates it per data-model.md `RoutingRecord.request_id`, stores it in the logging context variable, and records `t0` from an injected `Clock`.
+  - **Body-size limit**: enforces `max_request_bytes`, received as a plain int from the composition root (data-model.md `Settings.max_request_bytes`). It returns 413 `payload_too_large` at once when `Content-Length` is too large; otherwise it wraps `receive`, counts bytes, and aborts with 413 once the count passes the limit, never buffering more. It runs before body parsing and authentication, logs one `request_rejected` event (request id, reason, declared length; no client id, no body), and produces no routing record.
+  - **Headers**: sets `X-IntelliRoute-Request-Id` on **every** response, including 401, 413, 4xx, and 500 (spec FR-007.5).
+  - **Latency finalization**: when the app sends `http.response.start`, if `request.state` holds a record implementing a small `FinalizableRecord` protocol (`finalize(latency_ms) -> dict`; `RoutingRecord` implements it in T060), it calls `finalize(now − t0)`. After the response is passed on, it writes exactly one `routing_decision` event. The write isn't measured (spec SC-009, FR-007.5).
 
-  Depends on T016.
+  Depends on T015, T016.
 - [ ] T027 Implement `create_app(settings: Settings | None = None)` in `src/intelliroute/api/app.py` as the composition root:
-  - a lifespan that calls `configure_logging`, then `load_configuration`, and lets `ConfigurationError` stop startup;
+  - a lifespan that calls `configure_logging`, starts the returned `QueueListener` (and stops it, flushing, on shutdown), then calls `load_configuration`, letting `ConfigurationError` stop startup;
   - stores the registry, rules, and clients on `app.state`;
-  - registers the middleware.
+  - registers the middleware with plain values (`max_request_bytes`, a system `Clock`).
 
-  Also create `src/intelliroute/main.py` (`app = create_app()`). Depends on T023, T026.
+  Also create `src/intelliroute/main.py` (`app = create_app()`). `Settings` is read here and nowhere else in `src/`. Depends on T023, T026.
 - [ ] T028 Implement `GET /health` (unauthenticated, spec FR-001.4) in `src/intelliroute/api/routes/health.py`: `ok`, or `degraded` when `available_count() == 0`; counts only, never model ids. Register it in `api/app.py`. Depends on T025, T027.
-- [ ] T029 Add an `app_factory` fixture to `tests/conftest.py`. It builds the app from fixture paths and enters `app.router.lifespan_context(app)`, and an `httpx.AsyncClient(transport=ASGITransport(app))` client fixture uses it. Write `tests/integration/test_health.py`:
+- [ ] T029 Add the shared test infrastructure:
+  - an `app_factory` fixture in `tests/conftest.py`. It builds the app from fixture paths and optional settings overrides (for example `max_images=1`, or short timeouts), and enters `app.router.lifespan_context(app)`. An `httpx.AsyncClient(transport=ASGITransport(app))` client fixture uses it;
+  - a log-capture fixture;
+  - the shared redaction helper `tests/support/assertions.py`: `assert_no_sensitive_output(texts, markers)`, which fails if any prompt marker, `user` marker, API key, or key hash appears in captured logs, records, headers, or response bodies. T055, T062, and T071 reuse it instead of repeating these checks (analysis finding D1).
+
+  Write `tests/integration/test_health.py`:
   - `ok` with `models.test.yaml`;
   - `degraded` with `models.empty.yaml`;
   - no model ids in the body;
@@ -239,12 +288,15 @@ FR-004, FR-005.1, FR-005.7).
 
   Makes T031 pass. Depends on T033.
 - [ ] T035 [P] [US3] Implement `resolve_required_capabilities(classification, request, estimated_tokens, rules) -> frozenset[Capability]` in `src/intelliroute/domain/capabilities.py` (spec FR-005.1). Makes T032 pass.
-- [ ] T036 [US3] Create the evaluation-dataset harness (research R19):
-  - `tests/fixtures/classification_eval.yaml`: version 1; 80 entries, 20 per classification, split 10 dev and 10 holdout per class; each entry has `id`, `split`, `messages`, the optional `response_format`/`tools`/images, `label`, `labeler_a`, `labeler_b`, and `notes`; it covers the cases listed in spec SC-004;
-  - `tests/fixtures/classification_eval.holdout.sha256`;
-  - `tests/eval/test_classification_accuracy.py`: verifies the manifest, prints a confusion matrix, and asserts holdout accuracy ≥ 90% and per-class recall ≥ 80%.
+- [ ] T036 [US3] Create the evaluation-dataset harness (research R19), in two separately verifiable parts:
+  - **Part (a), dataset and harness (no human gate)**:
+    - `tests/fixtures/classification_eval.yaml`: version 1; 80 request entries, 20 per intended classification, split 10 dev and 10 holdout per class. Each entry has `id`, `split`, `messages`, the optional `response_format`/`tools`/images, and empty `label`, `labeler_a`, `labeler_b`, and `notes` fields. It covers the cases listed in spec SC-004;
+    - `tests/eval/test_classification_accuracy.py`: verifies the manifest, prints a confusion matrix, and asserts holdout accuracy ≥ 90% and per-class recall ≥ 80%. It is skipped with a clear reason until labels are signed off.
 
-  **Human gate**: two reviewers must label the entries independently, and the holdout must be frozen, **before** anyone tunes `config/routing.yaml`. The task is complete only after the labels are signed off. Depends on T034.
+    Part (a) is done when the 80 requests are authored and the harness runs.
+  - **Part (b), labeling sign-off (human gate)**: two reviewers fill in `labeler_a` and `labeler_b` independently, the product owner settles disagreements into `label`, and the holdout is frozen by writing `tests/fixtures/classification_eval.holdout.sha256`. All of this happens **before** anyone tunes `config/routing.yaml`. Part (b) removes the skip.
+
+  Only the SC-004 accuracy assertion waits on part (b). Depends on T034.
 
 **Checkpoint**: Classification is deterministic, fully unit-tested, and measured against the
 labeled holdout set.
@@ -291,7 +343,7 @@ US3 acceptance scenario (1–12), with no HTTP layer and no provider.
 - [ ] T042 [P] [US3] Implement `estimate_cost(model, input_tokens, reserved_output)` and `rank(candidates, classification) -> (selected, DecidingFactor)` in `src/intelliroute/domain/ranking.py`. The sort key is `(-priority, estimated_cost, model_id)` (research R7). Makes T038 pass.
 - [ ] T043 [P] [US3] Implement `build_reason(...)` in `src/intelliroute/domain/explanation.py` using the deterministic template from data-model §2.8. It counts authorized models only. Makes T039 pass.
 - [ ] T044 [US3] Implement `RoutingEngine.route(request: RoutingRequest, client: ClientContext, rules: RoutingRules) -> RoutingDecision` in `src/intelliroute/domain/router.py`: steps a–h of the plan.md §Routing workflow, combining T034, T035, T041, T042, and T043. Makes T040 pass. Depends on T034, T035, T041, T042, T043.
-- [ ] T045 [US3] Write `tests/eval/test_routing_eligibility.py` (SC-005): route all 80 evaluation-dataset requests for 3 caller policy profiles against `tests/fixtures/models.test.yaml`, and assert 0 selections that are unavailable, lack a required capability, exceed the context window, or are unauthorized. Depends on T036, T044.
+- [ ] T045 [US3] Write `tests/eval/test_routing_eligibility.py` (SC-005): route all 80 evaluation-dataset requests for 3 caller policy profiles against `tests/fixtures/models.test.yaml`, and assert 0 selections that are unavailable, lack a required capability, exceed the context window, or are unauthorized. The test needs only the request entries, not the labels. Depends on T044 and on T036 **part (a)** only; it doesn't wait for the labeling sign-off in T036 part (b) (analysis finding P1).
 
 **Checkpoint**: User Story 3's routing logic is complete and fully verified in the domain layer
 (spec SC-003 and SC-005).
@@ -307,41 +359,64 @@ LiteLLM adapter, error mapping, and same-model retries (spec FR-006, FR-009.4).
 
 ### Tests for Milestone 5 (write first, confirm they fail)
 
-- [ ] T046 [P] [US1] Write `tests/unit/infrastructure/test_mock_executor.py`. Cover each behavior in spec FR-006.2:
+- [ ] T046 [P] [US1] Write `tests/unit/infrastructure/test_mock_executor.py`. Cover each behavior in spec FR-006.2 (data-model.md `MockBehavior.kind`):
   - `echo` and `fixed` return content plus deterministic `TokenUsage`;
   - `timeout` raises a `transient_timeout` `ProviderError`;
-  - `error` raises a `permanent` one;
+  - `connection_error` raises a `transient` error that represents a connection failure;
+  - `transient` always raises a `transient` error, which leads to retry exhaustion;
+  - `rate_limited` raises a `transient` error with status 429 and `ProviderError.retry_after_s` equal to the configured `MockBehavior.retry_after_s`;
+  - `error` raises a `permanent` error;
   - `transient_then_success` fails once *per request*, then succeeds;
   - `no_usage` returns `ExecutionResult.usage is None`;
   - `malformed` raises `permanent`.
 
-  Also check that `latency_ms` is respected and that no credentials or network are used.
-- [ ] T047 [P] [US1] Write `tests/unit/infrastructure/test_litellm_error_mapping.py`. Cover every row of the research R12 table and malformed responses (no choices, no message). Check that the `ProviderError` only carries `error_class` and `status_code`, never provider message text.
+  Also check that `latency_ms` simulates slow responses, that a `timeout_s` shorter than `latency_ms` produces a `transient_timeout`, and that no credentials or network are used.
+- [ ] T047 [P] [US1] Write `tests/unit/infrastructure/test_litellm_error_mapping.py`. Cover every row of the research R12 table:
+  - connection errors, timeouts and 408, 429, and 500/502/503/504/529 are retryable;
+  - 400/401/403/404/413/422, 501, 505, other statuses, and malformed responses (no choices, no message) are permanent.
+
+  Also cover `Retry-After` parsing: seconds, an HTTP date, and missing or unparseable values give `None`; negative values clamp to 0. Check that the `ProviderError` only carries `error_class`, `status_code`, and `retry_after_s`, never provider message text.
 - [ ] T048 [P] [US1] Write `tests/integration/test_litellm_adapter.py`, exercising the real `LiteLLMExecutor` through LiteLLM `mock_response=` with no network access:
-  - the forwarded FR-001.6 parameters reach `acompletion`;
-  - `num_retries=0` and the per-model `ModelDefinition.timeout_s` are passed;
+  - the forwarded FR-001.6 parameters, including `user`, reach `acompletion`;
+  - `num_retries=0` and `max_retries=0` are always passed (approved deviation D-3: no duplicate retries);
+  - `timeout` equals the `timeout_s` argument the caller passed;
   - `api_key` is read at call time from the environment variable named in `ModelDefinition.execution`;
   - the response is normalized to `ExecutionResult`, with `tool_calls` passed through unchanged;
   - after `harden_litellm()`, `suppress_debug_info` is True and `success_callback`/`failure_callback` are empty (research R13).
-- [ ] T049 [P] [US1] Write `tests/unit/application/test_retry.py`:
-  - with `Settings.retry_count` 0, 1, or 2, a transient error gives exactly `retry_count + 1` attempts;
-  - a permanent error gives 1 attempt;
+- [ ] T049 [P] [US1] Write `tests/unit/application/test_retry.py` (spec FR-006.3 and FR-009.4; research R2). Construct `RetryPolicy` from **plain values** only (`retry_count`, `backoff_base_s`, `total_deadline_s`, and a fake `Clock` whose `sleep` advances virtual time and records each wait), so every test is deterministic and instant. Never import or build `Settings`. Use a scripted fake executor call, plus the mock behaviors from T046 where noted:
+  - **retry budget**: with `retry_count` 0, 1, or 2, a retryable error gives exactly `retry_count + 1` attempts. A non-retryable error (authentication, authorization, invalid request, unsupported, or permanent) gives 1 attempt;
+  - **retryable classes**: connection errors (`connection_error`), timeouts, rate limits (`rate_limited`), and retryable 5xx are each retried;
+  - **slow responses**: a call slower than the per-attempt timeout times out, the attempt is counted, and it is retried;
+  - **connection timeouts**: retried until the budget is exhausted, then a `provider_timeout` outcome;
+  - **retry exhaustion** (`transient`): attempts = `retry_count + 1`, and the outcome is `provider_error` with `ProviderExecutionStatus.transient_error`;
+  - **backoff**: the recorded waits are `[0.5, 1.0]` for the defaults;
+  - **`Retry-After`**: the wait is `max(backoff, retry_after_s)`; a `retry_after_s` that would end at or after the deadline means no wait and no retry, and the last error is returned at once;
+  - **deadline**: each attempt's timeout is `min(model timeout, deadline − now)`; the total provider-phase time, backoff included, never exceeds `total_deadline_s` (checked against virtual time); a retry whose wait would reach the deadline isn't started;
   - transient-then-success gives a result with `attempts == 2`;
-  - a final-attempt timeout produces the `provider_timeout` outcome;
-  - the attempt count and final `ProviderExecutionStatus` are always reported;
+  - the attempt count, final `ProviderExecutionStatus`, status code, and phase duration are always reported;
   - the model is never changed.
+
+  Add one real-time sanity test using `MockModelExecutor` with `latency_ms=200`, a 50 ms per-attempt timeout, and a 300 ms deadline. Assert the wall-clock phase duration is ≤ deadline + 50 ms (a short, deterministic bound).
 
 ### Implementation for Milestone 5
 
-- [ ] T050 [P] [US1] Implement `MockModelExecutor` in `src/intelliroute/infrastructure/llm/mock_executor.py`. Behavior comes from `ModelDefinition.execution` (`MockBehavior`), and usage from the token estimator (research R11). Makes T046 pass. Depends on T013, T033.
+- [ ] T050 [P] [US1] Implement `MockModelExecutor` in `src/intelliroute/infrastructure/llm/mock_executor.py`. Behavior comes from `ModelDefinition.execution` (`MockBehavior`), covering all ten `MockBehaviorKind` values; `latency_ms` is simulated with `asyncio.sleep`, bounded by the `timeout_s` argument; usage comes from the token estimator (research R11). Makes T046 pass. Depends on T013, T033.
 - [ ] T051 [P] [US1] Implement `LiteLLMExecutor` and `harden_litellm()` in `src/intelliroute/infrastructure/llm/litellm_executor.py`:
-  - async `litellm.acompletion(model=provider_model, messages, api_key, api_base, timeout, num_retries=0, **forwarded)`;
-  - normalizes the response, measures `provider_latency_ms`, and maps exceptions per research R12;
-  - never logs content.
+  - async `litellm.acompletion(model=provider_model, messages, api_key, api_base, timeout=timeout_s, num_retries=0, max_retries=0, user=request.user, **request.params)`. Neither LiteLLM nor the provider SDK client retries, so the application `RetryPolicy` stays the single retry mechanism (approved deviations D-2 and D-3);
+  - normalizes the response, measures `provider_latency_ms` for the attempt, and maps exceptions with the research R12 table (connection errors, timeouts, 429, and retryable 5xx are transient; everything else is permanent), keeping the mapping in one table;
+  - extracts `Retry-After` into `ProviderError.retry_after_s` when the response headers are available;
+  - never logs content or the `user` value.
 
-  **Open item CHK017**: research R12 classifies `APIConnectionError` as transient, but spec FR-009.4 lists only timeout, rate limit, and 5xx. Implement R12, keep it isolated in one mapping table, and get owner confirmation before closing this task. Makes T047 and T048 pass. Depends on T013.
-- [ ] T052 [US1] Implement `CompositeExecutor` in `src/intelliroute/infrastructure/llm/composite_executor.py`. It dispatches by `ModelDefinition.provider` (`mock` → mock executor, anything else → LiteLLM executor). Add the dispatch test to `tests/unit/infrastructure/test_mock_executor.py`. Depends on T050, T051.
-- [ ] T053 [P] [US1] Implement `RetryPolicy.run(call) -> ExecutionOutcome(result | error, attempts, provider_execution_status, provider_status_code)` in `src/intelliroute/application/retry.py` (research R2): transient-only retries on the same model, up to `Settings.retry_count`. Makes T049 pass. Depends on T011, T013.
+  Makes T047 and T048 pass. Depends on T013.
+- [ ] T052 [US1] Implement `CompositeExecutor` in `src/intelliroute/infrastructure/llm/composite_executor.py`. It dispatches by `ModelDefinition.provider` (`mock` → mock executor, anything else → LiteLLM executor), driven only by configuration (spec NFR-014, check 4). Add the dispatch test to `tests/unit/infrastructure/test_mock_executor.py`. Depends on T050, T051.
+- [ ] T053 [P] [US1] Implement `RetryPolicy(retry_count: int, backoff_base_s: float, total_deadline_s: float, clock: Clock)` in `src/intelliroute/application/retry.py` (research R2). All arguments are plain values or domain ports, injected by the composition root (`api/app.py`), and the module never imports `Settings` or any infrastructure module (analysis finding I4). `run(call: Callable[[float], Awaitable[ExecutionResult]], deadline: float) -> ExecutionOutcome(result | error, attempts, provider_execution_status, provider_status_code, provider_phase_ms)`:
+  - retries only `transient_timeout` and `transient` errors, on the same model;
+  - waits `max(backoff_base_s × 2^(n−1), retry_after_s)` before retry *n*;
+  - passes each attempt `timeout_s = min(model timeout, deadline − now)`;
+  - doesn't start a retry whose wait would reach the deadline;
+  - maps the final failure to the `provider_timeout` or `provider_error` outcome.
+
+  Makes T049 pass. Depends on T011, T013.
 
 **Checkpoint**: Execution works end to end against mock models, and the LiteLLM adapter is
 verified without network access.
@@ -353,49 +428,67 @@ verified without network access.
 **Goal**: Authenticated, OpenAI-compatible endpoints that connect classification, routing,
 execution, errors, and routing metadata.
 
-**Independent Test**: `uv run pytest tests/integration tests/contract` passes. Quickstart S1–S16
-behave as documented against `config/models.mock.yaml`.
+**Independent Test**: `uv run pytest tests/integration tests/contract tests/unit/api` passes.
+Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
 
 ### User Story 2 — API key authentication
 
-- [ ] T054 [P] [US2] Write `tests/unit/infrastructure/test_key_store.py`: a matching key → `ClientContext`; an unknown key → `None`; a disabled client → `None`; `hmac.compare_digest` is evaluated against **all** configured hashes (verified with a spy); the plaintext key is never stored.
+- [ ] T054 [P] [US2] Write `tests/unit/infrastructure/test_key_store.py`:
+  - a matching key → `ClientContext`;
+  - an unknown key → `None`;
+  - a disabled client → `None`;
+  - a presented key shorter than 22 characters → `None` without any hash lookup (verified with a spy; spec FR-002.5);
+  - `hmac.compare_digest` is evaluated against **all** configured hashes (verified with a spy);
+  - the plaintext key is never stored.
 - [ ] T055 [P] [US2] Write `tests/integration/test_auth.py`:
-  - US2 scenarios 1–4;
-  - missing, unknown, and disabled keys return **identical** 401 bodies apart from `request_id` (spec FR-002.2), with `code` `invalid_api_key`;
+  - US2 scenarios 1–5;
+  - missing, unknown, disabled, and too-short keys return **identical** 401 bodies apart from `request_id` (spec FR-002.2), with `code` `invalid_api_key`;
   - a malformed `Authorization` header (not Bearer) → 401;
   - `/v1/chat/completions` and `/v1/models` need authentication, `/health` doesn't;
   - a spy executor is never called on a 401;
-  - the `auth_rejected` log event contains no key, hash, or prompt text;
+  - the `auth_rejected` log event contains no key, hash, or prompt text, checked with the shared `tests/support/assertions.py` helper;
   - no `routing_decision` event is emitted.
-- [ ] T056 [US2] Implement `ApiKeyStore.authenticate(raw_key) -> ClientContext | None` in `src/intelliroute/infrastructure/security/key_store.py` (research R9), using `ApiClient.key_sha256`, `ApiClient.enabled`, and `ApiClient.policies`. Makes T054 pass. Depends on T009, T023.
-- [ ] T057 [US2] Implement the `require_client` dependency in `src/intelliroute/api/dependencies.py` (strict `Bearer <key>` parsing; on failure, log `auth_rejected` and raise the 401 handled in T063). Wire `ApiKeyStore` into the `api/app.py` lifespan. Depends on T027, T056.
+- [ ] T056 [US2] Implement `ApiKeyStore.authenticate(raw_key) -> ClientContext | None` in `src/intelliroute/infrastructure/security/key_store.py` (research R9), using `ApiClient.key_sha256`, `ApiClient.enabled`, and `ApiClient.policies`. Keys shorter than 22 characters are rejected before hashing. Makes T054 pass. Depends on T009, T023.
+- [ ] T057 [US2] Implement the `require_client` dependency in `src/intelliroute/api/dependencies.py`:
+  - strict `Bearer <key>` parsing;
+  - on success, store the `ClientContext` on `request.state` and set the logging `client_id` context variable (the tenant identifier; approved deviation D-4);
+  - on failure, log `auth_rejected` and raise the 401 handled in T063.
+
+  Wire `ApiKeyStore` into the `api/app.py` lifespan. Depends on T027, T056.
 
 ### User Story 1 — Chat completion and model list
 
 - [ ] T058 [P] [US1] Define the chat API schemas in `src/intelliroute/api/schemas/chat.py` (data-model §4):
-  - `ChatCompletionRequest`: the supported parameter set and validation rules from spec FR-001.6 and data-model §4. Unknown fields are ignored and never forwarded; `stream=true` and `n>1` are rejected; at least one `user` message must have non-blank text;
+  - `ChatCompletionRequest`, implementing the field rules for data-model.md `ChatCompletionRequest.model`, `ChatCompletionRequest.messages`, `ChatCompletionRequest.stream`, `ChatCompletionRequest.temperature`, `ChatCompletionRequest.top_p`, `ChatCompletionRequest.n`, `ChatCompletionRequest.max_tokens`, `ChatCompletionRequest.max_completion_tokens`, `ChatCompletionRequest.response_format`, `ChatCompletionRequest.tools`, and `ChatCompletionRequest.user`, plus the rest of the supported parameter set in spec FR-001.6. Unknown fields are ignored and never forwarded. The configurable message and image limits are **not** schema bounds; the mapper checks them in T064;
   - `ChatMessage`, citing data-model.md `ChatMessage.role` and `ChatMessage.content`;
   - `ContentPart`;
   - `ChatCompletionResponse`, with `model` set to the public id (spec FR-008.2) and nullable `usage`;
-  - `RoutingMetadata`, citing data-model.md `RoutingMetadata` fields.
+  - `RoutingMetadata`, citing data-model.md `RoutingMetadata` fields, with `latency_ms` documented as provisional.
 
   Depends on T008.
-- [ ] T059 [P] [US1] Write `tests/unit/api/test_chat_schemas.py`. Cover each validation rule in data-model §4, with `param` reported as the field path; check that unknown fields are dropped and that the content-part and tool-call shapes are accepted. Depends on T058.
-- [ ] T060 [US1] Implement `RoutingRecord` in `src/intelliroute/application/records.py`, citing data-model.md `RoutingRecord.request_id`, `.client_id`, `.requested_model`, `.classification`, `.matched_rules`, `.required_capabilities`, `.selected_model`, `.provider`, `.deciding_factor`, `.routing_reason`, `.excluded_counts`, `.policy_restricted_count`, `.attempts`, `.provider_execution_status`, `.provider_status_code`, `.latency_ms`, `.provider_latency_ms`, `.usage`, `.estimated_cost_usd`, `.status`. It provides:
-  - `to_log_dict()` (operator view, allowlisted fields);
-  - `to_client_metadata()` (the `RoutingMetadata` fields only; no `policy_restricted_count`, `matched_rules`, or `excluded_counts`);
-  - `headers()` (the `X-IntelliRoute-*` headers, leaving out unknown values).
+- [ ] T059 [P] [US1] Write `tests/unit/api/test_chat_schemas.py`. Cover one accepted and one rejected case for each field rule cited in T058 (`model`, `messages`, `stream`, `temperature`, `top_p`, `n`, `max_tokens`, `max_completion_tokens`, `response_format`, `tools`, `user`), with `param` reported as the field path. Also check that unknown fields are dropped, that the content-part and tool-call shapes are accepted, and that no validation error text contains the submitted value (spec FR-009.5). Depends on T058.
+- [ ] T060 [US1] Implement `RoutingRecord` in `src/intelliroute/application/records.py`, citing data-model.md `RoutingRecord.request_id`, `.client_id`, `.requested_model`, `.classification`, `.matched_rules`, `.required_capabilities`, `.selected_model`, `.provider`, `.deciding_factor`, `.routing_reason`, `.excluded_counts`, `.policy_restricted_count`, `.attempts`, `.provider_execution_status`, `.provider_status_code`, `.latency_ms`, `.provider_latency_ms`, `.overhead_ms`, `.usage`, `.estimated_cost_usd`, `.status`. It provides:
+  - `minimal(request_id, client_id, status, requested_model="")`, for authenticated requests that fail before the service runs;
+  - `finalize(latency_ms) -> dict`, which sets `latency_ms` and `overhead_ms = latency_ms − provider_latency_ms` and returns `to_log_dict()`. It implements the `FinalizableRecord` protocol used by the middleware (T026);
+  - `to_log_dict()`: the operator view, allowlisted fields only, JSON-serializable;
+  - `to_client_metadata()`: the `RoutingMetadata` fields only, with no `policy_restricted_count`, `matched_rules`, or `excluded_counts`, and a provisional `latency_ms`;
+  - `headers()`: the `X-IntelliRoute-*` headers, leaving out unknown values.
 
-  Add `tests/unit/application/test_records.py`, covering field presence per data-model §2.11, cost from usage × prices, and redaction. Depends on T010.
-- [ ] T061 [US1] Implement `ChatCompletionService.complete(request, client) -> ChatOutcome` in `src/intelliroute/application/chat_service.py`:
-  - build `RoutingRequest` from the API request (data-model §2.5 fields; only `user_texts` carries content into the domain);
-  - call `RoutingEngine.route`;
-  - run `RetryPolicy.run(executor.execute(...))`;
-  - compute the cost and build the `RoutingRecord`;
-  - emit **exactly one** `routing_decision` log event in a `finally` block on every path;
-  - raise typed errors carrying the record on failure.
+  It never holds the `user` value. Add `tests/unit/application/test_records.py`, covering:
+  - field presence per data-model §2.11;
+  - cost from usage × prices;
+  - `finalize` arithmetic;
+  - redaction, using the shared helper with a `user` marker;
+  - a lossless round trip of `to_log_dict()` through `json.dumps`/`json.loads` (spec NFR-014, check 1).
 
-  Add `tests/unit/application/test_chat_service.py`, using a fake executor and a log capture. Depends on T044, T052, T053, T060.
+  Depends on T010.
+- [ ] T061 [US1] Implement `ChatCompletionService.complete(routing_request: RoutingRequest, provider_request: ProviderRequest, client: ClientContext, request_id: str, deadline: float) -> ChatOutcome` in `src/intelliroute/application/chat_service.py`. It receives **only domain objects and plain values**; it never sees or imports API schemas (`intelliroute.api`), `Settings`, or any infrastructure module (analysis finding I2):
+  - call `RoutingEngine.route(routing_request, client, rules)`;
+  - run `RetryPolicy.run(lambda timeout_s: executor.execute(selected, provider_request, timeout_s), deadline)`;
+  - compute the cost and assemble the `RoutingRecord` (status, decision, attempts, provider execution status and code, provider phase duration as `provider_latency_ms`);
+  - **return** the record in `ChatOutcome`, or attach it to the typed error raised on failure. The service **never emits** the `routing_decision` event; the middleware finalizes and emits it after the response is prepared (T026, research R20).
+
+  Add `tests/unit/application/test_chat_service.py`, using a fake executor. It asserts that the record is returned or attached on every path, that nothing is logged as `routing_decision`, and that `ProviderRequest.user` reaches the executor but not the record. Depends on T044, T052, T053, T060.
 - [ ] T062 [P] [US5] Write `tests/integration/test_errors.py`. Cover every row of spec FR-009.2, through HTTP:
   - an app built from `models.empty.yaml` → 503 `no_available_models`;
   - an all-unavailable registry (optional credentials unset) → 503 `no_available_models`;
@@ -404,40 +497,67 @@ behave as documented against `config/models.mock.yaml`.
   - an authorized, capable, unavailable model → 503 `no_eligible_model`;
   - a context window exceeded on every model → 503 `no_eligible_model`;
   - a client with no authorized models → 403;
-  - `mock-timeout` → 504 after `retry_count + 1` attempts;
+  - `mock-timeout` → 504 after `retry_count + 1` attempts (default 3), within the total request deadline;
+  - `transient` (always retryable) → 502 after retry exhaustion; `connection_error` → retried, then 502; `rate_limited` with a `Retry-After` beyond the deadline → 502 with `attempts == 1`. Use short test timeouts and deadlines through `app_factory` overrides;
   - `transient_then_success` → 200 with `intelliroute.attempts == 2`;
   - `error` → 502, without retry;
   - `malformed` → 502; `no_usage` → 200 with `usage: null`;
   - `stream=true`, `n=2`, empty messages, an invalid role, or blank user text → 400 with `param`;
+  - **request limits (spec FR-001.8)**:
+    - a body over 1 MB → 413 `payload_too_large`, both with an honest `Content-Length` and with a streamed body; no routing record, and a `request_rejected` event;
+    - 257 messages → 400 `invalid_request`, `param: messages`;
+    - one image part with the default image limit → 400 `invalid_request` pointing to the part;
+    - with `max_images=1`, the image is accepted and routed to a `vision` model;
+  - an invalid `user` value (non-string) → 400 whose body doesn't contain the value;
   - an injected unexpected exception → 500 `internal_error` with no traceback.
 
-  In every case, assert the OpenAI error envelope and `request_id`, and that a unique prompt marker string never appears in any body (SC-007). Depends on T029.
+  In every case, assert the OpenAI error envelope and `request_id`. Check with the shared helper (`tests/support/assertions.py`) that no prompt marker or `user` marker appears in any body (SC-007, spec FR-001.9). Depends on T029.
 - [ ] T063 [US5] Implement the exception handlers in `src/intelliroute/api/errors.py`:
   - map each domain or application error to `ErrorResponse` with the HTTP status, `type`, and `code` from spec FR-009.2;
-  - Pydantic `RequestValidationError` → 400 `invalid_request` with `param` set to the dotted field path (replacing FastAPI's default 422);
+  - Pydantic `RequestValidationError` → 400 `invalid_request` with `param` set to the dotted field path (replacing FastAPI's default 422). The message is built from the field path and error type only; Pydantic's `input` and `ctx` values are never included, so no submitted value is echoed (research R22);
+  - the mapper's limit errors → 400 `invalid_request` with `param`;
   - authentication → 401;
   - anything unexpected → 500 `internal_error`, logging only the exception class;
+  - for authenticated requests (`ClientContext` on `request.state`), put the record carried by the error, or a `RoutingRecord.minimal(...)` for failures before the service ran, on `request.state`, so the middleware emits exactly one record;
   - attach `X-IntelliRoute-*` headers from the record when present.
 
-  Register the handlers in `api/app.py`. Depends on T011, T025, T027.
-- [ ] T064 [US1] Implement `POST /v1/chat/completions` in `src/intelliroute/api/routes/chat.py`:
-  - `require_client` → `ChatCompletionService.complete` → `ChatCompletionResponse`, including `intelliroute` from `to_client_metadata()` and the `X-IntelliRoute-*` headers;
-  - `model` is the selected public id;
-  - `choices[].message.tool_calls` and null content are passed through (spec FR-008.3).
+  Register the handlers in `api/app.py`. The 413 response is produced by the middleware (T026). Depends on T011, T025, T027, T060.
+- [ ] T064 [US1] Implement API-to-domain mapping and `POST /v1/chat/completions` (analysis finding I2; research R3, R21):
+  - `src/intelliroute/api/mappers.py`:
+    - `to_domain(request: ChatCompletionRequest, limits: RequestLimits) -> tuple[RoutingRequest, ProviderRequest]`. It enforces `max_messages` and `max_images`, raising a limit error mapped to 400 with `param`. It builds `RoutingRequest` (data-model §2.5; only user-message text as content) and `ProviderRequest` (data-model.md `ProviderRequest.messages`, `.params`, `.user`);
+    - `RequestLimits` holds plain ints from the composition root. This module is the only place where API schemas become domain objects.
+  - `src/intelliroute/api/routes/chat.py`: `require_client` → `to_domain(...)` → compute `deadline = t0 + total_deadline_s` (t0 from the middleware) → `ChatCompletionService.complete(routing_request, provider_request, client, request_id, deadline)`. The service receives only domain objects. The route then:
+    - builds a `ChatCompletionResponse`, including `intelliroute` from `to_client_metadata()` and the `X-IntelliRoute-*` headers;
+    - sets `model` to the selected public id;
+    - passes `choices[].message.tool_calls` and null content through (spec FR-008.3);
+    - places the record on `request.state` for the middleware.
+  - `src/intelliroute/api/app.py`, in the lifespan:
+    - wire `CompositeExecutor` and `RoutingEngine`;
+    - build `RetryPolicy` from `Settings.retry_count`, `Settings.retry_backoff_base_s`, `Settings.total_deadline_s`, and `SystemClock`, passed as plain values;
+    - build `RequestLimits` from `Settings.max_messages` and `Settings.max_images`;
+    - construct the service;
+    - call `harden_litellm()` at startup.
 
-  Wire `CompositeExecutor`, `RoutingEngine`, `RetryPolicy`, and the service into the `api/app.py` lifespan; call `harden_litellm()` at startup. Depends on T057, T058, T061, T063.
+  Add `tests/unit/api/test_mappers.py`:
+  - the message limit at exactly 256 and 257;
+  - the image limit at 0 and 1;
+  - `user` appears only in `ProviderRequest`;
+  - `RoutingRequest.user_texts` has only user-role text;
+  - unknown fields never reach `ProviderRequest.params`.
+
+  Depends on T013, T057, T058, T061, T063.
 - [ ] T065 [P] [US1] Write `tests/integration/test_chat_completions.py`:
   - US1 scenarios 1–4;
   - quickstart S3–S7 (simple, structured, complex, determinism over 20 calls, explicit model);
   - US3 scenarios end to end through HTTP (classification and selection visible in `intelliroute`);
-  - tool definitions and image parts route only to `tool_calling`/`vision` models, and tool-call responses are returned unchanged;
+  - tool definitions route only to `tool_calling` models, and tool-call responses are returned unchanged; with `max_images=1` set through `app_factory`, image parts route only to `vision` models (the default limit of 0 is covered in T062);
   - an unknown extra request field is ignored and not forwarded (spy executor).
 
   Depends on T064.
 - [ ] T066 [P] [US1] Write `tests/contract/test_openapi_contract.py`. Load `specs/001-multi-llm-gateway-mvp/contracts/openapi.yaml` with PyYAML and assert that real responses from the chat, error, model-list, and health endpoints contain every `required` field with the declared enum values and nullability. No new dependency. Depends on T064.
-- [ ] T067 [P] [US1] Write `tests/contract/test_openai_sdk_compat.py` (SC-001a). Create an `openai.AsyncOpenAI(base_url="http://testserver/v1", api_key=<test key>, http_client=httpx.AsyncClient(transport=ASGITransport(app)))` and run `chat.completions.create(model="auto", ...)` and `models.list()`. Each documented error status must raise the SDK's standard exception class: `AuthenticationError` 401, `BadRequestError` 400, `NotFoundError` 404, `UnprocessableEntityError` 422, `PermissionDeniedError` 403, `InternalServerError` for 5xx. The traffic stays in-process. Depends on T064.
+- [ ] T067 [P] [US1] Write `tests/contract/test_openai_sdk_compat.py` (SC-001a). Create an `openai.AsyncOpenAI(base_url="http://testserver/v1", api_key=<test key>, http_client=httpx.AsyncClient(transport=ASGITransport(app)))` and run `chat.completions.create(model="auto", ...)` and `models.list()`. Each documented error status must raise the SDK's standard exception class: `AuthenticationError` 401, `BadRequestError` 400, `NotFoundError` 404, `UnprocessableEntityError` 422, `PermissionDeniedError` 403, the generic `APIStatusError` for 413, and `InternalServerError` for 5xx. The traffic stays in-process. Depends on T064.
 - [ ] T068 [P] [US1] Define `ModelList` and `ModelInfo` in `src/intelliroute/api/schemas/models.py`, citing data-model.md `ModelInfo` fields; never `provider_model`, `api_key_env`, or `api_base`. Depends on T008.
-- [ ] T069 [US1] Implement `GET /v1/models` (authenticated, spec FR-001.5) in `src/intelliroute/api/routes/models.py`, using `registry.authorized_for(client.policies)`. Register it in `api/app.py`. Depends on T057, T068.
+- [ ] T069 [US1] Implement `GET /v1/models` (authenticated, spec FR-001.5) in `src/intelliroute/api/routes/models.py`, using `registry.authorized_for(client.policies)`. Register it in `api/app.py`. Depends on T057, T063 (the 401 error envelope), and T068.
 - [ ] T070 [P] [US1] Write `tests/integration/test_models_endpoint.py`:
   - only authorized models are listed, and the restricted count isn't exposed;
   - entries include availability and priorities;
@@ -449,13 +569,15 @@ behave as documented against `config/models.mock.yaml`.
 ### User Story 6 — Routing metadata
 
 - [ ] T071 [P] [US6] Write `tests/integration/test_routing_metadata.py`:
-  - **exactly one** `routing_decision` event per authenticated request, for success and for every FR-009.2 failure path;
-  - the fields present match the data-model §2.11 presence column;
+  - **exactly one** `routing_decision` event per authenticated request, emitted by the middleware after the response is prepared, for success and for every FR-009.2 failure path. That includes 400 validation and limit failures, which carry a minimal record;
+  - a 413 produces no `routing_decision` event, only a `request_rejected` event;
+  - the fields present match the data-model §2.11 presence column, including `client_id` (the tenant identifier) and `overhead_ms`;
   - `provider_execution_status` is `not_executed` for pre-execution failures;
-  - `latency_ms ≥ provider_latency_ms`;
+  - `latency_ms ≥ provider_latency_ms`, `overhead_ms == latency_ms − provider_latency_ms`, and the record's `latency_ms` ≥ the provisional body `intelliroute.latency_ms`;
+  - every request-scoped log entry after authentication carries `request_id` and `client_id` (spec NFR-011);
   - `policy_restricted_count` appears in the log but never in responses;
-  - no prompt or response text, key, hash, `api_key_env`, or `api_base` in any record;
-  - `X-IntelliRoute-*` headers are present on failures where values are known (US6 scenarios 1–3).
+  - using the shared helper: no prompt or response text, key, hash, `api_key_env`, `api_base`, or client `user` value in any record, header, or log (spec FR-001.9, US6 scenario 4);
+  - `X-IntelliRoute-*` headers are present on failures where values are known (US6 scenarios 1–5).
 
   Depends on T064.
 
@@ -467,7 +589,15 @@ behave as documented against `config/models.mock.yaml`.
   - each invalid-config class makes lifespan startup fail with a message that names the entry and field;
   - a missing required credential makes startup fail, naming the provider, model, and variable, and no value appears in the output;
   - a missing optional credential leaves the model unavailable (`credentials_missing`), and the app still serves other models;
-  - a mock-only config starts with no credentials.
+  - a mock-only config starts with no credentials;
+  - **configurable classification (spec FR-004.3; analysis finding G3)**:
+    - adding a phrase to `keywords.reasoning` in a temporary `routing.yaml` turns a request that was *simple* into *complex reasoning*, and removing it reverts the change;
+    - adding a phrase to `keywords.extraction` gives *structured extraction*;
+    - lowering `moderate_min_tokens` or `moderate_min_turns` turns a *simple* request into *moderate*;
+    - raising `complex_min_tokens` turns a *complex reasoning* request (one classified by size only) into *moderate*.
+
+    Each case is checked through `intelliroute.classification` and the routing reason's matched rules, with no code change;
+  - **configuration-driven provider integration (spec NFR-014, check 4)**: a model for a non-mock provider (for example `openai`), added only in YAML with its credential variable set to a dummy test value, is dispatched by `CompositeExecutor` to the LiteLLM adapter, with `litellm.acompletion` patched to a recording stub, so no network is used.
 
   Depends on T064.
 
@@ -481,35 +611,64 @@ passes with no credentials and no network access.
 **Purpose**: Complete the test coverage, run the quality gates, write the documentation, and
 package the app.
 
-- [ ] T073 Audit test coverage against the spec. Every acceptance scenario (US1–US6), every Edge Cases bullet, every FR-009.2 row, and SC-002, SC-003, SC-005, SC-006, SC-007, SC-008, and SC-010 must map to at least one test. Add a `# covers: US3-7, FR-009.2/404, …` comment to each test, and write the missing tests in the existing files under `tests/unit/`, `tests/integration/`, and `tests/contract/`. Outcome: no uncovered acceptance criterion. Depends on T045, T062, T065–T067, T070–T072.
-- [ ] T074 Validate error handling and authentication. Run `uv run pytest tests/integration/test_errors.py tests/integration/test_auth.py -v` and the manual quickstart scenarios S2, S8, S9, S13, S14, S15, and S16 against `uv run uvicorn intelliroute.main:app`. Fix any deviation from spec FR-002 and FR-009. Depends on T073.
-- [ ] T075 Run the formatting and lint gates over `src/intelliroute/` and `tests/`: `uv run ruff format .`, `uv run ruff check .`, and `uv run mypy src` (strict). Fix every finding. Outcome: all three exit 0. Depends on T073.
+- [ ] T073 Audit test coverage against the spec. Every acceptance scenario (US1–US6), every Edge Cases bullet, every FR-009.2 row (including 413), the four NFR-014 checks, and SC-002, SC-003, SC-005, SC-007, SC-008, and SC-010 must map to at least one automated test. Add a `# covers: US3-7, FR-009.2/404, …` comment to each test, and write the missing tests in the existing files under `tests/unit/`, `tests/integration/`, and `tests/contract/`. Outcome: no uncovered automatable acceptance criterion. Depends on T045, T062, T065–T067, T070–T072.
+- [ ] T074 Validate error handling and authentication **manually**, against a running server (`uv run uvicorn intelliroute.main:app`), using quickstart scenarios S2, S8, S9, S13–S19. Fix any deviation from spec FR-001.8, FR-002, and FR-009. The automated suites (`tests/integration/test_errors.py`, `tests/integration/test_auth.py`) are already audited by T073 and run by T075, so they aren't repeated here (analysis finding D1). Depends on T073.
+- [ ] T075 Run the formatting, lint, and test gates over `src/intelliroute/` and `tests/`: `uv run ruff format .`, `uv run ruff check .`, `uv run mypy src` (strict), and `uv run pytest` (the full default suite, including the integration suites from T074's scope). Fix every finding. Outcome: all four exit 0. Depends on T073.
 - [ ] T076 [P] Create the performance benchmark (research R20, SC-009):
   - `tests/fixtures/models.bench.yaml`: 20 `echo` mock models with 0 ms latency, across 4 policies;
-  - `tests/perf/bench_overhead.py` (marker `perf`): 1 Uvicorn worker on loopback, 50 closed-loop clients, 500 warm-up and 10,000 measured requests, 3 runs, overhead = `latency_ms − provider_latency_ms` from the captured `routing_decision` records; reports p50, p95, and p99 plus the hardware; asserts the median-run p95 ≤ 50 ms with 0 errors.
+  - `tests/perf/bench_overhead.py` (marker `perf`): 1 Uvicorn worker on loopback, 50 closed-loop clients, 500 warm-up and 10,000 measured requests, 3 runs. Overhead is the **middleware-finalized** `overhead_ms` from the captured `routing_decision` records: request arrival to response prepared, minus the provider phase, excluding the record write (spec SC-009). It reports p50, p95, and p99 plus the hardware, and asserts the median-run p95 ≤ 50 ms with 0 errors.
 
-  Depends on T064.
+  Depends on T064 and T071 (which verifies that `overhead_ms` is finalized correctly).
 - [ ] T077 [P] Create a multi-stage `Dockerfile` (builder: `uv sync --frozen --no-dev`; runtime: `python:3.11-slim`, non-root user, `uvicorn intelliroute.main:app`, `config/` mounted read-only) and a `.dockerignore` that excludes `.env`, `.venv`, `tests`, `specs`, and `config/clients*.yaml` except the example (NFR-013, plan.md §Dependency management). Depends on T064.
 - [ ] T078 [P] Rewrite `README.md`:
   - what IntelliRoute does;
   - prerequisites;
-  - install (`uv sync`), configure (`.env.example`, `config/`), run, test (`uv run pytest`, eval, perf), and Docker;
+  - install (`uv sync`), configure (`.env.example`, `config/`, and generating a local API key with at least 128 bits, since no usable key is shipped), run, test (`uv run pytest`, eval, perf), and Docker;
   - an API usage summary with PowerShell/curl and OpenAI SDK (`base_url`) examples;
   - the error-code table from spec FR-009.2;
   - links to `docs/` and the spec folder.
 
   Depends on T064.
-- [ ] T079 [P] Write `docs/api.md`. Document the endpoints, the request parameter set (FR-001.6), the response with the `intelliroute` extension and `X-IntelliRoute-*` headers, the error envelope and codes, and examples for auto routing, explicit models, structured output, and tools. Link `specs/001-multi-llm-gateway-mvp/contracts/openapi.yaml` as the authoritative contract. Depends on T064.
-- [ ] T080 [P] Write `docs/configuration.md`. Document every environment variable, the `models.yaml`/`routing.yaml`/`clients.yaml` structure (linking contracts/configuration.md), the `required`/`optional` credential policy, how to generate an API key and its SHA-256 hash, which files must never be committed, and how to run in mock-only mode. Make sure `.env.example` and `config/*.yaml` match it. Depends on T024.
-- [ ] T081 [P] Write `docs/architecture.md`. Cover the layers and the dependency rule (and how `tests/unit/test_layering.py` enforces it), the routing workflow and eligibility steps 0–5, the error mapping, security design, observability scope (constitution v1.1.0 phased adoption), and the key decisions and trade-offs (summarized from plan.md, linking research.md). Depends on T064.
-- [ ] T082 Run the full quickstart validation (`specs/001-multi-llm-gateway-mvp/quickstart.md` §1–6): install, the automated gates, local run with S1–S16, the Docker check, `uv run pytest tests/eval -s`, and `uv run pytest -m perf -s` on reference hardware. Record the results (SC-001b, SC-004, SC-009) in the pull request description. Depends on T074–T081.
+- [ ] T079 [P] Write `docs/api.md`. Document:
+  - the endpoints and the request parameter set (FR-001.6);
+  - the request limits (FR-001.8: 413 for the body, 400 for messages and images; images are off by default);
+  - the `user` field policy (forwarded, never logged or echoed; FR-001.9);
+  - the response with the `intelliroute` extension (provisional `latency_ms`) and `X-IntelliRoute-*` headers;
+  - the retry and deadline behavior clients can expect (FR-006.3, FR-009.4);
+  - the error envelope and codes;
+  - examples for auto routing, explicit models, structured output, and tools.
+
+  Link `specs/001-multi-llm-gateway-mvp/contracts/openapi.yaml` as the authoritative contract. Depends on T064.
+- [ ] T080 [P] Write `docs/configuration.md`. Document:
+  - every environment variable, including retry, backoff, deadline, and the request limits;
+  - the `models.yaml`/`routing.yaml`/`clients.yaml` structure (linking contracts/configuration.md);
+  - the `required`/`optional` credential policy;
+  - how to generate an API key of at least 128 bits and its SHA-256 hash, and that key rotation is out of scope;
+  - which files must never be committed;
+  - how to run in mock-only mode.
+
+  Make sure `.env.example` and `config/*.yaml` match it. Depends on T024.
+- [ ] T081 [P] Write `docs/architecture.md`. Cover:
+  - the layers and the dependency rule, including API-to-domain conversion in `api/mappers.py`, and how `tests/unit/test_layering.py` enforces it;
+  - the routing workflow and eligibility steps 0–5;
+  - the single retry mechanism with backoff and deadline;
+  - middleware latency finalization and queue-based logging;
+  - the error mapping and security design;
+  - the observability scope (constitution v1.1.0 phased adoption, feature 002);
+  - the key decisions, approved deviations D-1 to D-4, and trade-offs (summarized from plan.md, linking research.md).
+
+  Depends on T064.
+- [ ] T082 Run the full quickstart validation (`specs/001-multi-llm-gateway-mvp/quickstart.md` §1–6): install, the automated gates, local run with S1–S19, the Docker check, `uv run pytest tests/eval -s`, and `uv run pytest -m perf -s` on reference hardware.
+
+  **Manual routing-explanation review (SC-006; analysis finding G5)**: pick 10 routed requests from the evaluation dataset that cover all four classifications, at least one cost tie-break, one identifier tie-break, one explicit request, and one request where models were excluded. A reviewer who has not read the code confirms, from each `intelliroute.routing_reason` alone, why that model was selected. Record each sample's request id, reason, and verdict. The criterion passes only if all 10 are confirmed.
+
+  Record the results (SC-001b, SC-004, SC-006, SC-009) in the pull request description. Depends on T074–T081.
 - [ ] T083 Do the pre-merge constitution compliance review of the branch diff against `main`, and record the outcome in `specs/001-multi-llm-gateway-mvp/checklists/gateway.md`:
-  - no secrets, `.env`, or real clients file in the diff;
-  - the layering test passes;
-  - LiteLLM hardening is applied;
-  - Principle V phased-adoption conditions 1–3 are met;
-  - a follow-up issue exists for the "Gateway metrics & tracing" feature (condition 4);
-  - the open item CHK017 is resolved with the owner.
+  - no secrets, `.env`, real clients file, or usable API key in the diff;
+  - the layering test passes, including the `intelliroute.api` prohibitions;
+  - LiteLLM hardening is applied, and every LiteLLM call passes `num_retries=0` and `max_retries=0` (approved deviation D-3);
+  - the approved deviations D-1 to D-4 in plan.md Complexity Tracking are still within their stated conditions;
+  - Principle V phased-adoption conditions 1–3 are met (condition 4 is enforced up front by Pre-Implementation Gate G1, not by this task).
 
   Depends on T082.
 
@@ -520,6 +679,8 @@ package the app.
 ### Phase (milestone) dependencies
 
 ```text
+Pre-Implementation Gate G1 (specs/002-gateway-observability/spec.md exists AND is committed)
+   │
 Phase 1 Setup (M1a)
    └─► Phase 2 Foundational (M1b + M2)            ── BLOCKS everything below
           ├─► Phase 3 Classification (M3, US3)
@@ -594,6 +755,8 @@ Task: "T072 Configuration lifecycle tests"
 
 ### MVP first
 
+Before step 1, confirm that Pre-Implementation Gate G1 holds.
+
 1. Phases 1–2: the foundation and registry, with `/health` serving.
 2. Phases 3–4: routing is proven in the domain layer (US3); **stop and validate** with SC-003 and SC-005.
 3. Phase 5: execution against mock models.
@@ -612,11 +775,15 @@ milestone, with the milestone's Independent Test output in the description.
 ## Notes
 
 - **Out of scope; do not implement**: streaming, `n > 1`, provider fallback or failover, incoming
-  rate limiting, semantic caching, ML-based routing, Redis, PostgreSQL, Prometheus, Langfuse, hot
-  reload, admin APIs, gateway-executed tools, Kubernetes (spec §Out of Scope).
+  rate limiting, API key rotation, semantic caching, ML-based routing, Redis, PostgreSQL,
+  Prometheus and Langfuse (deferred to feature 002), hot reload, admin APIs, gateway-executed
+  tools, Kubernetes (spec §Out of Scope).
 - **Open items carried into implementation**:
-  - CHK017 (whether a connection error counts as transient), which affects T051;
-  - the human labeling of the evaluation dataset, which gates T036;
+  - Pre-Implementation Gate G1: commit `specs/002-gateway-observability/spec.md` before T001;
+  - the human labeling of the evaluation dataset, which gates only T036 part (b) and the SC-004
+    accuracy assertion;
   - the other unresolved `checklists/gateway.md` items don't block any task.
 - The `[P]` tasks touch different files and have no unfinished dependencies.
 - No test may call a real provider. Any test that needs network access is a defect.
+- No-leak assertions (prompt, `user`, key, and hash markers) always use the shared helper
+  `tests/support/assertions.py` (T029) instead of repeating the checks.

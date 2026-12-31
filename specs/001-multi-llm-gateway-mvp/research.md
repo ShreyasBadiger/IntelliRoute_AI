@@ -13,7 +13,9 @@ alternatives that were rejected.
 - **Decision**: The infrastructure adapter calls `litellm.acompletion(...)` for each request,
   passing the provider-qualified model string (for example `openai/gpt-4o-mini`,
   `anthropic/claude-...`, `gemini/...`, `hosted_vllm/...`), plus `api_key`, `api_base`,
-  `timeout`, and `num_retries=0`. We do not use the LiteLLM Router or the LiteLLM Proxy server.
+  the per-attempt `timeout`, `num_retries=0`, and `max_retries=0` (so neither LiteLLM nor the
+  underlying provider SDK client retries; see R2). We do not use the LiteLLM Router or the LiteLLM
+  Proxy server.
 - **Rationale**:
   - IntelliRoute's own value is deterministic, policy-aware model selection (constitution
     Principle I), and it must be explainable.
@@ -28,23 +30,46 @@ alternatives that were rejected.
   - *LiteLLM Proxy as a sidecar*: adds a second service, so it is no longer a single application
     (NFR-013).
 
-## R2. Retry ownership: the application layer, not LiteLLM `num_retries`
+## R2. Retry ownership: one retry mechanism, in the application layer
 
-- **Decision**: A small retry policy in the application layer handles retries: up to
-  `retry_count` extra attempts (default 1, range 0–2), only for errors in the `TRANSIENT` category
-  (timeout, rate limit, provider 5xx or connection error). LiteLLM's own `num_retries` is set to 0.
+- **Decision** (owner-approved 2026-12-31, spec FR-006.3 and FR-009.4): `RetryPolicy` in the
+  application layer is the **only** retry mechanism.
+  - **What is retried**: only errors in the `transient_timeout` or `transient` categories (R12):
+    connection errors, timeouts, rate limits, and retryable 5xx.
+  - **Budget**: up to `retry_count` retries after the first attempt (default 2, range 0–2), on the
+    same model.
+  - **Backoff**: exponential, `backoff_base_s × 2^(n−1)` before retry *n* (defaults 0.5 s, then
+    1 s), with no jitter. If the error carries `retry_after_s`, the wait is
+    `max(backoff, retry_after_s)`.
+  - **Deadline**: `deadline = request start + total_deadline_s` (default 60 s), passed in by the
+    API layer as a plain monotonic timestamp. Each attempt's timeout is
+    `min(model.timeout_s, deadline − now)`. A retry whose wait would end at or after the deadline
+    isn't started, and the last error is returned.
+  - **No duplicate retries**: LiteLLM is called with `num_retries=0` and `max_retries=0`, and the
+    Router is never used (R1). Attempts are therefore never multiplied.
+  - **Plain inputs only**: `RetryPolicy` receives `retry_count`, `backoff_base_s`,
+    `total_deadline_s`, and a `Clock` port (monotonic time plus `sleep`) as plain constructor
+    values from the composition root (`api/app.py`). It never imports infrastructure `Settings`.
+  - **Measurements**: it reports the attempt count, the final `ProviderExecutionStatus`, the
+    provider status code, and the duration of the whole provider-execution phase (all attempts
+    plus waits). That duration is `RoutingRecord.provider_latency_ms`.
 - **Rationale**:
-  - The spec requires transient-only retries on the same model, an exact attempt count in routing
-    metadata (FR-009.4), and a total time bound of timeout × (retry count + 1) (FR-006.3).
-  - LiteLLM's internal retries do not report how many attempts were made, and they retry error
-    classes we would leave alone.
-  - The loop is about 20 lines and fully unit-testable with the mock executor.
-- **Trade-off**: this is a small, documented departure from "don't reimplement LiteLLM features"
-  (Principle III). It is recorded in the plan's Complexity Tracking table.
+  - The spec needs an exact attempt count, a closed list of retryable errors, `Retry-After`
+    support, and a total deadline.
+  - LiteLLM's internal retries don't report attempts, don't take a deadline across attempts, and
+    stack with the provider SDK's own retries.
+  - With an injectable clock, backoff and deadline behavior is deterministic and testable without
+    real waiting.
+  - Leaving out jitter keeps test timing reproducible. The thundering-herd risk is low for a
+    single-process MVP with at most 2 retries and `Retry-After` support.
+- **Trade-off**: this is an approved, documented departure from "don't reimplement LiteLLM
+  features" (Principle III). It is allowed only because the requirements need it, and only while
+  LiteLLM's own retries stay disabled (plan Complexity Tracking).
 - **Alternatives considered**:
-  - *`num_retries=1` in LiteLLM*: the attempt count can't be observed, and the retry rules can't
-    be controlled.
-  - *The `tenacity` library*: an extra dependency for a trivial loop.
+  - *`num_retries` in LiteLLM*: attempts can't be observed, there's no cross-attempt deadline, and
+    the rules can't be controlled.
+  - *The `tenacity` library*: an extra dependency for a small loop.
+  - *Full jitter*: deferred; it can be added later behind the same `Clock` port.
 
 ## R3. Domain model representation
 
@@ -52,6 +77,19 @@ alternatives that were rejected.
   others) are frozen standard-library `dataclasses` plus `enum.StrEnum`. Pydantic is used only at
   the boundaries: API schemas and YAML/environment configuration schemas. Each boundary converts
   its validated input into domain objects.
+  - **The API layer does the API-to-domain conversion** (owner-approved 2026-12-31). The module
+    `api/mappers.py` turns a validated `ChatCompletionRequest` into two plain objects:
+    - `RoutingRequest`: only the routing signals; the only message content it carries is the
+      text of `user` messages, for keyword matching;
+    - `ProviderRequest`: the full messages plus the forwarded parameters and `user`, which the
+      application layer passes to the `ModelExecutor` port without reading it.
+
+    The application and domain layers never import `intelliroute.api` (enforced by
+    `tests/unit/test_layering.py`). The dependency direction stays
+    `api → application → domain ← infrastructure`.
+  - Domain modules are split by concern, each small: `types.py` (enums), `models.py` (entities
+    loaded from configuration), `routing_types.py` (per-request entities), `ports.py` (the
+    `ModelExecutor` and `Clock` protocols and `ProviderRequest`), and `errors.py`.
 - **Rationale**:
   - The domain stays free of framework imports (Principle VII), comparisons are cheap and
     deterministic, and objects are immutable, so routing can't change shared state between
@@ -179,10 +217,18 @@ alternatives that were rejected.
   - It looks up that hash with `hmac.compare_digest` against **every** configured hash, so the
     lookup takes the same time whether or not a key matches.
   - Duplicate hashes are rejected at startup.
-  - The committed `config/clients.example.yaml` holds only a hash for a documented local
-    development key.
+  - **Key strength** (owner-approved 2026-12-31, spec FR-002.5): keys carry at least 128 bits
+    from a CSPRNG. The documented generator, `'ir_' + secrets.token_urlsafe(32)`, gives 256 bits.
+    The key store rejects any presented key shorter than 22 characters before hashing, and
+    returns the same 401 as for an unknown key.
+  - No usable key is shipped. The committed `config/clients.example.yaml` holds a placeholder
+    entry, which matches no real key, plus instructions. Each developer generates a local key and
+    stores its hash in the git-ignored `config/clients.local.yaml`. Test keys in fixtures are
+    random strings of at least 22 characters.
+  - Key rotation (two active keys for one client) is out of MVP scope. A key is replaced by
+    changing its hash and restarting.
 - **Rationale**: Clarification Q3. Unsalted SHA-256 is enough because API keys are high-entropy
-  random tokens (at least 32 bytes), not passwords.
+  random tokens (at least 128 bits), not passwords.
 - **Alternatives considered**:
   - *bcrypt or argon2*: slow by design, which adds per-request latency and works against SC-009;
     keys are already high-entropy.
@@ -222,33 +268,49 @@ alternatives that were rejected.
   - A `CompositeExecutor` sends each request to the mock executor when `provider: mock`, and to
     the LiteLLM adapter otherwise.
   - Mock behavior is set per model in YAML (`mock:` block):
-    - `behavior`: one of `echo` (default), `fixed`, `timeout`, `error`, `transient_then_success`,
-      `no_usage`, `malformed`;
-    - optional `latency_ms` and `fixed_content`.
+    - `behavior`: one of `echo` (default), `fixed`, `timeout`, `connection_error`, `transient`,
+      `rate_limited`, `error`, `transient_then_success`, `no_usage`, `malformed` (spec FR-006.2);
+    - optional `latency_ms` (simulates slow responses; combined with a short per-attempt timeout
+      it produces a real timeout), `fixed_content`, and `retry_after_s` (used with
+      `rate_limited`).
   - Mock responses are deterministic, and their token usage comes from the token estimator.
   - Separately, one adapter test calls the real LiteLLM adapter with LiteLLM's built-in
     `mock_response=` parameter, so the request translation and response normalization are
     exercised without any network call.
-- **Rationale**: FR-006.2 and NFR-010. Every error path (timeout, transient, failure, missing
-  usage, malformed response) can be reproduced in integration tests.
+- **Rationale**: FR-006.2 and NFR-010. Every error path can be reproduced in tests: slow
+  responses, timeouts, connection errors, retryable failures, retry exhaustion, `Retry-After`,
+  permanent failures, missing usage, and malformed responses.
 - **Alternatives considered**: HTTP-level mocking (`respx`) of provider endpoints is brittle
   across four providers, and it tests LiteLLM rather than our code.
 
 ## R12. LiteLLM exception mapping
 
-- **Decision**: The adapter turns LiteLLM exceptions into domain `ProviderError`s with a category.
-  Only the exception class name and HTTP status code are logged; provider messages are never
-  passed to the client.
+- **Decision**: The adapter turns LiteLLM exceptions into domain `ProviderError`s with a category
+  and, when available, `retry_after_s`. Only the exception class name and HTTP status code are
+  logged; provider messages are never passed to the client. Classification uses the exception
+  class first, then the HTTP status code, so it doesn't depend on every LiteLLM version exposing
+  the same subclasses:
 
-  | LiteLLM exception | Category | Client error |
-  |-------------------|----------|--------------|
-  | `Timeout` | `TRANSIENT_TIMEOUT` | `provider_timeout` (504) |
-  | `RateLimitError`, `ServiceUnavailableError`, `InternalServerError`, `APIConnectionError` | `TRANSIENT` | `provider_error` (502) |
-  | `AuthenticationError`, `PermissionDeniedError`, `BadRequestError`, `ContextWindowExceededError`, `NotFoundError`, other `APIError` | `PERMANENT` | `provider_error` (502) |
-  | Response with no choices or no message | `PERMANENT` (malformed) | `provider_error` (502) |
+  | Condition | Category | Retried? | Client error if final |
+  |-----------|----------|----------|-----------------------|
+  | `litellm.Timeout`, or HTTP 408 | `transient_timeout` | yes | `provider_timeout` (504) |
+  | `litellm.APIConnectionError` (no usable response: connection refused or reset, DNS failure, connect timeout) | `transient` | yes | `provider_error` (502) |
+  | `litellm.RateLimitError`, or HTTP 429 | `transient` | yes | `provider_error` (502) |
+  | HTTP 500, 502, 503, 504, or 529 (for example `InternalServerError`, `ServiceUnavailableError`) | `transient` | yes | `provider_error` (502) |
+  | HTTP 401, 403 (`AuthenticationError`, `PermissionDeniedError`) | `permanent` | no | `provider_error` (502) |
+  | HTTP 400, 404, 413, 422 (`BadRequestError`, `ContextWindowExceededError`, `NotFoundError`, unsupported parameters, content-policy rejections) | `permanent` | no | `provider_error` (502) |
+  | Any other status (including 501 and 505) or other `APIError` | `permanent` | no | `provider_error` (502) |
+  | Response with no choices or no message | `permanent` (malformed) | no | `provider_error` (502) |
 
-- If the final failed attempt was a timeout, the error is `provider_timeout`; otherwise it is
-  `provider_error`.
+- **`Retry-After`**: when the exception exposes the provider's HTTP response headers, the
+  adapter reads `Retry-After` as seconds or as an HTTP date, converts it to `retry_after_s`
+  (never negative), and ignores values it can't parse. If no header is available, backoff alone
+  applies (R2).
+- **Outcome**: if the last failed attempt was a timeout, the error is `provider_timeout`;
+  otherwise it is `provider_error`.
+- **Why this table** (owner-approved 2026-12-31, spec FR-009.4): connection errors are now
+  explicitly retryable, which resolves CHK017. Authentication, authorization, invalid-request,
+  unsupported, and other permanent errors are never retried.
 
 ## R13. Preventing LiteLLM from leaking prompts
 
@@ -265,16 +327,26 @@ alternatives that were rejected.
 
 - **Decision**:
   - Standard-library `logging` with a small JSON formatter (one JSON object per line).
-  - A `contextvars` variable holds the request ID, and a filter stamps it onto every record
-    logged during the request.
-  - Every request emits exactly one `routing_decision` event, carrying the RoutingRecord fields
-    from FR-007.1.
+  - **Non-blocking writes** (owner-approved 2026-12-31): request-path code logs through a
+    `logging.handlers.QueueHandler` into an unbounded `queue.SimpleQueue`. A
+    `logging.handlers.QueueListener`, running on its own thread, holds the real console or file
+    handler and does the writing. The listener starts and stops in the app lifespan and is
+    flushed on shutdown. File and console I/O therefore never block the event loop (constitution
+    Principle IV, spec NFR-011).
+  - `contextvars` variables hold the request ID and, after authentication, the `client_id` (the
+    tenant identifier). A filter stamps them onto every record as it is created, before
+    enqueueing, so context is never lost across threads.
+  - The application layer assembles each routing record. The request middleware finalizes its
+    latency fields after the response is prepared and emits exactly one `routing_decision` event
+    per authenticated request (R20, spec FR-007.5).
+  - The client `user` value and message content are never passed to any logger (R22).
   - No dependency on `structlog`.
 - **Rationale**: Meets NFR-011 with zero new dependencies (Principle VII). The routing record is a
-  plain dictionary, so it can later feed a Langfuse trace or Prometheus counters without changing
-  the routing code (NFR-014).
+  plain dictionary that round-trips through JSON, so it can later feed a Langfuse trace or
+  Prometheus counters without changing the routing code (NFR-014).
 - **Alternatives considered**: `structlog` has nicer ergonomics but is another dependency, and its
-  features aren't needed yet.
+  features aren't needed yet. A synchronous `StreamHandler` on the request path was rejected
+  because it blocks the event loop under load (analysis finding R1).
 
 ## R15. API surface beyond chat completions
 
@@ -348,21 +420,95 @@ alternatives that were rejected.
 - **Alternatives considered**: a single 40-item set (rejected: no holdout, so results can be
   overfit); an LLM as labeler (rejected: not reproducible, and it would need a paid provider).
 
-## R20. Routing-overhead benchmark (SC-009)
+## R20. Routing-overhead measurement and benchmark (SC-009)
 
-- **Decision**:
+- **Decision (measurement)**, owner-approved 2026-12-31: the pure-ASGI request middleware
+  (`api/middleware.py`) owns the measurement.
+  - It records `t0 = Clock.monotonic()` when the HTTP request scope starts.
+  - It records `t1` when the app sends the `http.response.start` message. For the gateway's
+    non-streaming JSON responses, the body has already been rendered at this point, so the
+    response is fully prepared.
+  - It sets `RoutingRecord.latency_ms = t1 − t0` and
+    `overhead_ms = latency_ms − provider_latency_ms`. Here `provider_latency_ms` is the whole
+    provider-execution phase reported by `RetryPolicy` (R2), including retry waits, so overhead
+    is pure gateway processing.
+  - Only after passing the response on does it write the single `routing_decision` event, so the
+    write itself is neither measured nor delays the client.
+  - The application layer assembles the record (status, decision, usage, cost, attempts). It
+    never emits it.
+  - The body field `intelliroute.latency_ms` is built during response assembly, before `t1`, so
+    it shows a slightly smaller provisional value. The routing record holds the authoritative
+    value.
+- **Decision (benchmark)**:
   - `tests/perf/bench_overhead.py` (pytest marker `perf`, excluded from the default run) starts
     Uvicorn with one worker on loopback, using `tests/fixtures/models.bench.yaml` (20 mock `echo`
     models with 0 ms latency, 4 policies).
   - It drives 50 concurrent closed-loop `httpx.AsyncClient` tasks: 500 warm-up requests, then
     10,000 measured requests, drawn round-robin from the eval dataset with an equal share per
     classification.
-  - Overhead per request = `latency_ms − provider_latency_ms`, read from the captured
-    `routing_decision` log records. Measuring inside the server excludes the load generator's own
-    CPU time from the result.
+  - Overhead per request is the `overhead_ms` field of the captured `routing_decision` records.
+    Measuring inside the server excludes the load generator's own CPU time from the result.
   - The benchmark runs 3 times and reports p50, p95, and p99, plus the hardware and Python
     version. It asserts that the median run's p95 is ≤ 50 ms with 0 errors.
-- **Rationale**: Defines the measurement boundary, the load model, and the hardware context, so
-  results are reproducible (CHK030).
+- **Rationale**: Defines the measurement points, the load model, and the hardware context, so
+  results are reproducible (CHK030). It also resolves analysis finding I3: the record is now
+  finalized after response assembly, which matches the SC-009 boundary. Feature 002 (spec FR-005,
+  SC-005) uses the same definitions.
 - **Alternatives considered**: in-process ASGI benchmarking (rejected: it leaves out HTTP parsing,
-  which real clients pay for); external tools such as k6 or locust (rejected: extra dependencies).
+  which real clients pay for); external tools such as k6 or locust (rejected: extra dependencies);
+  timing inside the service (rejected: it misses authentication, validation, and response
+  assembly).
+
+## R21. Request-size limits (spec FR-001.8)
+
+- **Decision** (owner-approved 2026-12-31):
+
+  | Limit | Setting | Default | Where checked | Result |
+  |-------|---------|---------|---------------|--------|
+  | Request body | `INTELLIROUTE_MAX_REQUEST_BYTES` | 1,048,576 | Request middleware, before body parsing and before authentication | 413 `payload_too_large` |
+  | Messages | `INTELLIROUTE_MAX_MESSAGES` | 256 | `api/mappers.py`, after authentication and schema validation | 400 `invalid_request`, `param: messages` |
+  | Image parts | `INTELLIROUTE_MAX_IMAGES` | 0 | `api/mappers.py`, as above | 400 `invalid_request`, `param: messages[i].content[j]` |
+
+  - The middleware rejects at once when `Content-Length` exceeds the limit. Otherwise it wraps
+    the ASGI `receive` channel, counts bytes as they arrive, and aborts with 413 as soon as the
+    count passes the limit, so it never buffers more than the limit.
+  - A 413 is logged as one `request_rejected` event: request id, reason, and declared length, but
+    no client identity and no body. It produces no routing record, because the request was never
+    authenticated.
+- **Why the body check runs before authentication**: FastAPI reads and parses the body before
+  running endpoint dependencies such as the authentication dependency. Only middleware can stop
+  an oversized body before it is read. The limit itself isn't sensitive, so returning 413 before
+  401 reveals nothing useful.
+- **Why messages and images are checked in the mapper**: the limits are runtime settings, which
+  static Pydantic schema bounds can't express. Checking during API-to-domain conversion keeps the
+  schemas static and the limits configurable.
+- **Consequence of the image default (0)**: image inputs are off by default. The vision-routing
+  paths (spec FR-005.1, FR-008.3) are exercised in tests by raising the limit for those tests.
+
+## R22. Privacy of the client `user` field (spec FR-001.9)
+
+- **Decision** (owner-approved 2026-12-31):
+  - `user` is accepted and copied into `ProviderRequest` only, so it reaches the provider
+    unchanged.
+  - It is never copied into `RoutingRequest`, `RoutingRecord`, `RoutingMetadata`, response
+    headers, or log events.
+  - The validation-error handler builds messages from field paths and error types only. It never
+    includes Pydantic's `input` or `ctx` values, so no submitted value, `user` included, is echoed
+    in a 400 response or a log.
+  - LiteLLM debug logging stays off (R13), and exceptions are logged by class name and status
+    code only (R12), so the value can't leak through provider errors.
+- **Verification**: tests send a unique `user` marker on success and failure paths, and assert
+  that it appears in the captured `ProviderRequest` but never in logs, records, headers, or error
+  bodies (shared assertion helper, `tests/support/assertions.py`).
+
+## R23. Verifying future-integration readiness (spec NFR-014)
+
+- **Decision**: NFR-014's four checks map to automated tests. No Redis, PostgreSQL, Langfuse, or
+  Kubernetes code is written.
+
+  | NFR-014 check | Verified by |
+  |---------------|-------------|
+  | 1. Serializable routing records | `RoutingRecord.to_log_dict()` round-trips through `json.dumps`/`json.loads` without loss (`tests/unit/application/test_records.py`) |
+  | 2. Provider-independent routing logic | `tests/unit/test_layering.py`: `domain` imports only the standard library and `intelliroute.domain`; no `litellm`, API, or infrastructure imports |
+  | 3. Architecture dependency tests pass | `tests/unit/test_layering.py` runs in the default suite |
+  | 4. Configuration-driven provider integration | A model for another provider, added only in YAML, is dispatched to the LiteLLM adapter by `CompositeExecutor` with no code change (`tests/integration/test_configuration_lifecycle.py`, with `acompletion` patched) |

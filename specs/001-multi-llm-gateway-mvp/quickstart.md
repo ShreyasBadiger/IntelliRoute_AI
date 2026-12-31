@@ -20,14 +20,17 @@ uv sync                     # creates .venv from pyproject.toml + uv.lock (incl.
 ## 2. Configure for local mock-only use
 
 ```powershell
-Copy-Item config\clients.example.yaml config\clients.local.yaml   # git-ignored
 Copy-Item .env.example .env                                       # git-ignored
+# Generate your own local API key (at least 128 bits; this command gives 256). No usable key is shipped.
+python -c "import secrets,hashlib;k='ir_'+secrets.token_urlsafe(32);print(k);print(hashlib.sha256(k.encode()).hexdigest())"
+# Create config\clients.local.yaml (git-ignored), using clients.example.yaml as the template,
+# and paste the second line (the SHA-256 hash) as key_sha256. Keep the first line (the key) private.
 # .env: INTELLIROUTE_MODELS_FILE=config/models.mock.yaml
 #       INTELLIROUTE_CLIENTS_FILE=config/clients.local.yaml
 ```
 
-`config/clients.example.yaml` contains the hash of the documented local development key
-`ir_dev_local_only_key`. Don't use it anywhere except local development.
+`config/clients.example.yaml` contains only a placeholder hash that matches no key (spec
+FR-002.5). Never commit `clients.local.yaml` or your generated key.
 
 `config/models.mock.yaml` defines mock models that cover every classification, capability,
 policy, and mock behavior (see `configuration.md` §1).
@@ -58,8 +61,8 @@ missing (model id and reason only).
 
 ## 5. Manual smoke scenarios
 
-Set the variables once:
-`$h = @{ Authorization = "Bearer ir_dev_local_only_key" }; $u = "http://localhost:8000"`.
+Set the variables once, using the key you generated in step 2:
+`$k = "<your generated key>"; $h = @{ Authorization = "Bearer $k" }; $u = "http://localhost:8000"`.
 
 | # | Scenario | Command (abridged) | Expected |
 |---|----------|--------------------|----------|
@@ -72,16 +75,22 @@ Set the variables once:
 | S7 | Explicit model | `"model":"mock-general"` | `deciding_factor = explicit_request` |
 | S8 | Unknown model | `"model":"does-not-exist"` | 404 `model_not_found` |
 | S9 | Streaming | `"stream": true` | 400 `invalid_request_error`, `param = stream` |
-| S10 | Provider timeout | `"model":"mock-timeout"` | 504 `provider_timeout` after `retry_count + 1` attempts |
+| S10 | Provider timeout | `"model":"mock-timeout"` | 504 `provider_timeout` after up to `retry_count + 1` attempts (default 3), with backoff waits of 0.5 s and 1 s, and never later than the total request deadline (default 60 s) |
 | S11 | Transient then success | `"model":"mock-flaky"` | 200; `intelliroute.attempts = 2` |
 | S12 | Model list | `irm $u/v1/models -Headers $h` | only models allowed by the client's policies; no `api_key_env` or `api_base` |
 | S13 | Restricted model requested | `"model":"<a model outside the client's policies>"` | 404 `model_not_found`, same body as S8 apart from `request_id` |
 | S14 | Empty registry | restart with `INTELLIROUTE_MODELS_FILE=tests/fixtures/models.empty.yaml`, then repeat S3 | `/health` → `degraded`; chat → 503 `no_available_models` |
 | S15 | Required credential missing | restart with `config/models.yaml` (OpenAI declared `required`) and `OPENAI_API_KEY` unset | startup fails, naming provider `openai`, the model, and `OPENAI_API_KEY`; no value is printed |
-| S16 | Unsupported capability | add an `image_url` part when no authorized model has `vision` | 422 `unsupported_capability` naming `vision` |
+| S16 | Unsupported capability | restart with `INTELLIROUTE_MAX_IMAGES=1`, then add an `image_url` part when no authorized model has `vision` | 422 `unsupported_capability` naming `vision` |
+| S17 | Oversized body | POST a body larger than 1 MB (for example a 1.1 MB user message) | 413 `payload_too_large`; `X-IntelliRoute-Request-Id` present; a `request_rejected` log event, no `routing_decision` event |
+| S18 | Too many messages | POST 257 messages | 400 `invalid_request`, `param = messages` |
+| S19 | Image with default limit | with the default `INTELLIROUTE_MAX_IMAGES=0`, add one `image_url` part | 400 `invalid_request`, `param` pointing to the image part |
 
 For every request with a valid key, check that the log contains exactly one `routing_decision`
-event with the FR-007.1 fields, and no prompt text, response text, key, or hash.
+event with the FR-007.1 fields, including `client_id` and `overhead_ms`. Check that it contains no
+prompt text, response text, key, hash, or `user` value. To test the `user` field, send
+`"user": "privacy-marker-123"` and confirm that the marker appears in no log, header, or error
+body.
 
 ## 6. Container check (NFR-013)
 

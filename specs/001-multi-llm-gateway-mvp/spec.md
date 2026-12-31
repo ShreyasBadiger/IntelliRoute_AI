@@ -48,11 +48,16 @@ was chosen.
 - Q: Should the gateway retry the same model after a temporary provider failure? → A: At most 1
   retry on the same model, only for temporary errors (timeout, rate limit, provider 5xx). The
   retry count is configurable from 0 to 2. The gateway never switches to another model or
-  provider.
+  provider. *(Superseded by the "analysis remediation decisions" session below: connection
+  errors are now also retryable, with a default of 2 retries, exponential backoff, and a total
+  request deadline.)*
 - Q: Which special request features does the MVP support end to end? → A: Text and structured
   output are fully supported. Tool definitions and images are detected for routing (only models
   with `tool_calling` / `vision` are eligible) and passed through to the provider unchanged.
   Tool-call responses are returned without processing; the gateway never runs tools itself.
+  *(Amended by the "analysis remediation decisions" session below: image inputs are limited by a
+  configurable maximum whose default is 0, so image requests are rejected unless an
+  administrator enables them.)*
 
 ### Session 2026-12-31 (checklist conflict resolution)
 
@@ -89,6 +94,33 @@ was chosen.
     any model.
   - **404 `model_not_found`**: an explicitly requested model doesn't exist, or its existence
     must not be disclosed to this caller.
+
+### Session 2026-12-31 (analysis remediation decisions)
+
+Decisions approved by the project owner after `/speckit-analyze`:
+
+- Q: Which provider failures are retried, and how? → A: Retryable: connection errors, timeouts,
+  rate-limit errors, and retryable provider 5xx errors. Not retryable: authentication and
+  authorization failures, invalid requests, unsupported capabilities, and permanent provider
+  errors. At most 2 retries after the initial attempt, with exponential backoff, honoring
+  `Retry-After` when available, all within a configurable total request deadline. Only one retry
+  mechanism exists: LiteLLM's own retries stay disabled (FR-006.3, FR-009.4).
+- Q: How is gateway overhead measured for SC-009? → A: The request middleware measures the whole
+  request, from arrival until the response is prepared: authentication, validation,
+  classification, model selection, response assembly, and normal logging. It excludes external
+  provider time and the final routing-record write itself. The application layer may assemble
+  routing metadata, but the middleware finalizes the latency after the response is prepared
+  (SC-009, FR-007.5).
+- Q: What request-size limits apply? → A: Configurable, with these defaults: request body
+  1 MB, 256 messages, 0 image attachments. Oversized bodies get HTTP 413; too many messages or
+  images get the structured 400 validation error (FR-001.8).
+- Q: How is the client-supplied `user` field handled? → A: It may be forwarded to the selected
+  provider, but it never appears in application logs, routing metadata, or error responses
+  (FR-001.9).
+- Q: How strong must API keys be, and is key rotation in scope? → A: At least 128 bits of
+  cryptographic randomness (FR-002.5). Key rotation stays out of MVP scope.
+- Q: What identifies the tenant in logs? → A: `client_id` serves as the tenant identifier for
+  the single-organization MVP (constitution Principle V; plan Complexity Tracking).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -154,6 +186,9 @@ others.
    part of the submitted key or its hash and contains no prompt content.
 4. **Given** a configured key hash, **When** a request presents the matching plaintext key,
    **Then** the request is authenticated as the associated client.
+5. **Given** a presented key shorter than 22 characters, **When** it reaches the gateway,
+   **Then** it is rejected with the same authentication error as an unknown key, without a hash
+   lookup (FR-002.5).
 
 ---
 
@@ -262,9 +297,9 @@ says what happened and whether retrying might help. Internal details and secrets
 resilience (constitution Principle IV).
 
 **Independent Test**: Trigger each error scenario in FR-009.2 (invalid key, invalid request,
-unknown model, unsupported capability, no authorized model, no eligible model, no available
-models, provider timeout, provider failure) using mocked providers, and confirm the HTTP status,
-error code, and message for each.
+oversized body, too many messages or images, unknown model, unsupported capability, no
+authorized model, no eligible model, no available models, provider timeout, provider failure)
+using mocked providers, and confirm the HTTP status, error code, and message for each.
 
 **Acceptance Scenarios**:
 
@@ -284,18 +319,29 @@ error code, and message for each.
 5. **Given** a request that explicitly names a model that doesn't exist, or one the caller isn't
    authorized to use, **When** it is routed, **Then** the gateway returns HTTP 404
    `model_not_found`, and the two responses are identical apart from the request identifier.
-6. **Given** a provider that does not respond within the configured timeout on every attempt,
-   **When** the request is executed, **Then** the gateway retries the same model up to the
-   configured retry count, then returns a provider-timeout error, and never tries another model
-   or provider.
-7. **Given** a provider that returns a non-temporary error (for example, a 4xx error), **When**
-   the request is executed, **Then** the gateway does not retry and returns a provider-execution
-   error without passing on the provider's raw internal details or credentials.
-8. **Given** a provider that fails once with a temporary error and then succeeds, **When** the
-   request is executed with the default retry count of 1, **Then** the client receives a
-   successful response and the routing metadata records 2 attempts.
+6. **Given** a provider that times out on every attempt, **When** the request is executed,
+   **Then** the gateway retries the same model up to the configured retry count (default 2, so
+   up to 3 attempts) with exponential backoff, stops no later than the total request deadline,
+   returns a provider-timeout error, and never tries another model or provider.
+7. **Given** a provider that returns a non-retryable error (for example, an authentication,
+   authorization, or invalid-request error), **When** the request is executed, **Then** the
+   gateway does not retry and returns a provider-execution error without passing on the
+   provider's raw internal details or credentials.
+8. **Given** a provider that fails once with a retryable error (connection error, timeout, rate
+   limit, or retryable 5xx) and then succeeds, **When** the request is executed with retries
+   enabled, **Then** the client receives a successful response and the routing metadata records
+   2 attempts.
 9. **Given** any error response, **When** it is returned, **Then** it follows an OpenAI-compatible
    error structure with an error type, a human-readable message, and the request identifier.
+10. **Given** a rate-limited provider response with a `Retry-After` value longer than the time
+    left before the total request deadline, **When** the request is executed, **Then** the
+    gateway doesn't wait or retry, and returns the provider error immediately.
+11. **Given** a request body larger than the configured maximum (default 1 MB), **When** it is
+    submitted, **Then** the gateway returns HTTP 413 `payload_too_large` without parsing the body.
+12. **Given** a request with more messages than the configured maximum (default 256), or more
+    image attachments than the configured maximum (default 0), **When** it is submitted by an
+    authenticated client, **Then** the gateway returns HTTP 400 `invalid_request` with `param`
+    identifying the offending field.
 
 ---
 
@@ -320,6 +366,13 @@ confirm that each produces exactly one structured routing record with all requir
    the failure category.
 3. **Given** any routing record, **When** it is inspected, **Then** it contains no API key, no
    provider credential, and no prompt or response content.
+4. **Given** requests carrying a unique client-supplied `user` value, on both success and failure
+   paths, **When** the provider request, logs, routing metadata, response headers, and error
+   responses are inspected, **Then** the value appears only in the request forwarded to the
+   provider (FR-001.9).
+5. **Given** any authenticated request, **When** its routing record is emitted, **Then** the
+   record includes the client identifier, the total gateway latency, the provider latency, and the
+   gateway overhead, as finalized by the middleware after the response was prepared (FR-007.5).
 
 ---
 
@@ -354,7 +407,15 @@ confirm that each produces exactly one structured routing record with all requir
   `vision`. If no authorized model supports the needed capability, HTTP 422
   `unsupported_capability` is returned. If an authorized model supports it but is excluded for
   another reason, HTTP 503 `no_eligible_model` is returned. A tool-call response is returned to
-  the client unchanged.
+  the client unchanged. Image routing applies only when an administrator raises the image limit
+  above its default of 0 (FR-001.8); with the default, any image part is rejected with HTTP 400
+  before routing.
+- **Request body over the size limit (default 1 MB)**: HTTP 413 `payload_too_large`. The check
+  happens before the body is parsed and before authentication, so no routing record is produced;
+  the rejection is logged without any client identity or body content.
+- **More messages than the limit (default 256)**: HTTP 400 `invalid_request`, `param` = `messages`.
+- **Provider asks the gateway to wait (`Retry-After`) longer than the time left before the
+  deadline**: no retry; the provider error is returned at once (FR-009.4).
 - **Same request sent repeatedly**: the same model is selected each time (determinism).
 - **Request includes fields outside the supported parameter set (FR-001.6)**: they are ignored
   and not forwarded to the provider, and they don't cause an error.
@@ -395,6 +456,22 @@ confirm that each produces exactly one structured routing record with all requir
   contract. OpenAI's public API reference as of 2026-12-31 is the baseline. Compatibility is
   demonstrated by using an unmodified release of the official OpenAI Python SDK as a client
   (pinned in the lockfile). Other OpenAI endpoints are out of scope.
+- **FR-001.8**: Request-size limits. Each limit MUST be configurable through environment-based
+  settings, with these defaults:
+
+  | Limit | Default | When exceeded |
+  |-------|---------|---------------|
+  | HTTP request body | 1 MB (1,048,576 bytes) | HTTP 413 `payload_too_large`. Checked before the body is parsed and before authentication; no more than the limit is read. |
+  | Messages per request | 256 | HTTP 400 `invalid_request`, `param` = `messages` |
+  | Image attachments (`image_url` parts) per request | 0 | HTTP 400 `invalid_request`, `param` = the first offending content part |
+
+  The default image limit of 0 means image inputs are rejected unless an administrator raises the
+  limit. When the limit is above 0, images are routed and passed through as described in FR-005.1
+  and FR-008.3.
+- **FR-001.9**: The client-supplied `user` field MAY be forwarded unchanged to the selected
+  provider. Its value MUST NOT appear in application logs, routing metadata (records, the
+  `intelliroute` body field, or `X-IntelliRoute-*` headers), or error responses, including
+  validation errors about that field.
 
 **FR-002 — API Authentication**
 
@@ -403,7 +480,8 @@ confirm that each produces exactly one structured routing record with all requir
 - **FR-002.2**: System MUST reject requests with a missing, unknown, or disabled key with an
   authentication error before classification, routing, or any provider call. All three cases MUST
   return an identical response body, apart from the request identifier, so a caller can't tell
-  whether a key exists.
+  whether a key exists. (The only check that runs earlier is the request-body size limit,
+  FR-001.8: an oversized body gets HTTP 413 whatever its credentials.)
 - **FR-002.3**: Each API key MUST be associated with a client identifier and a set of granted
   usage policies.
 - **FR-002.4**: The gateway MUST store only SHA-256 hashes of client API keys, never the keys
@@ -411,6 +489,13 @@ confirm that each produces exactly one structured routing record with all requir
   An incoming key is hashed and compared to the configured hashes in constant time. Plaintext
   keys MUST NOT be stored, configured, or logged by the gateway; logs may include only the client
   identifier.
+- **FR-002.5**: API keys MUST contain at least 128 bits of cryptographic randomness, generated
+  with a cryptographically secure random generator. The documented key-generation procedure MUST
+  meet this requirement, and no shipped example or documentation may contain a usable key.
+  Because the gateway stores only hashes, it can't measure entropy. As a runtime safeguard, it
+  MUST reject any presented key shorter than 22 characters (the length of 128 bits in URL-safe
+  base64) with the standard authentication error, without a hash lookup. API key rotation is out
+  of MVP scope.
 
 **FR-003 — Model Registry**
 
@@ -528,15 +613,26 @@ confirm that each produces exactly one structured routing record with all requir
   - `echo`: success;
   - `fixed`: success with configured content;
   - `timeout`: always times out;
+  - `connection_error`: always fails with a connection error (retryable);
+  - `transient`: always fails with a retryable provider error, so retries are exhausted;
+  - `rate_limited`: always fails with a rate-limit error, with an optional configured
+    `Retry-After` value;
   - `error`: always fails with a permanent error;
-  - `transient_then_success`: fails once with a temporary error, then succeeds;
+  - `transient_then_success`: fails once with a retryable error, then succeeds;
   - `no_usage`: success without usage data;
   - `malformed`: returns a malformed response.
 
-  A configurable artificial latency is also supported. Together these let every success and error
-  flow in this spec be tested without real provider credentials.
-- **FR-006.3**: Every provider call attempt MUST be bounded by a configurable timeout. The total
-  provider time for a request MUST NOT exceed timeout × (retry count + 1).
+  A configurable artificial latency is also supported, which simulates slow responses. Together
+  these let every success and error flow in this spec be tested without real provider
+  credentials.
+- **FR-006.3**: Provider execution MUST be bounded in time:
+  - **Per-attempt timeout**: each attempt is limited by the model's configured timeout (default
+    30 s), capped by the time left before the total request deadline.
+  - **Total request deadline**: configurable, default 60 s, measured from when the gateway
+    received the request. All provider attempts and retry waits MUST finish within it; a retry
+    whose wait would end at or after the deadline is not started (FR-009.4).
+  - The deadline therefore bounds how long a client waits for a response, apart from the small
+    processing time after provider execution ends.
 
 **FR-007 — Routing Metadata**
 
@@ -547,7 +643,8 @@ confirm that each produces exactly one structured routing record with all requir
   - provider;
   - request classification;
   - routing reason;
-  - execution latency (total, plus the provider portion);
+  - execution latency: total gateway latency, provider latency, and gateway overhead (defined in
+    FR-007.5);
   - token usage when available;
   - number of provider attempts;
   - provider execution status: the outcome of the final provider attempt (`succeeded`,
@@ -564,27 +661,40 @@ confirm that each produces exactly one structured routing record with all requir
     `X-IntelliRoute-Classification`. A header is left out when its value is not known.
   - **Body field** on successful responses: an extra top-level `intelliroute` object holding the
     request identifier, selected model, provider, classification, required capabilities, routing
-    reason, latency, and estimated cost.
+    reason, latency, and estimated cost. Because the body is built before the response is
+    finished, its latency value covers the request only up to response assembly. The
+    authoritative total is the value the middleware writes to the routing record (FR-007.5).
 
   Standard OpenAI-compatible fields MUST NOT be changed or removed, so existing
   OpenAI-compatible clients keep working without changes.
-- **FR-007.4**: Routing metadata MUST NOT contain prompt content, response content, API keys, or
-  provider credentials.
+- **FR-007.4**: Routing metadata MUST NOT contain prompt content, response content, API keys,
+  provider credentials, or the client-supplied `user` value (FR-001.9).
 - **FR-007.5**: MVP observability scope:
   - **Required**:
     - structured (JSON-lines) application logging;
     - a unique request identifier on every request-scoped log entry and every response;
+    - the client identifier on every request-scoped log entry after authentication. `client_id`
+      serves as the tenant identifier for the single-organization MVP (constitution Principle V);
     - one routing-decision record per authenticated request (FR-007.1);
-    - total gateway latency and provider latency for each request;
+    - latency for each request, finalized by the request middleware after the response is
+      prepared:
+      - `latency_ms`: from the request reaching the application until the response is prepared;
+      - `provider_latency_ms`: the provider-execution phase (all attempts and retry waits);
+      - `overhead_ms` = `latency_ms` − `provider_latency_ms`.
+
+      The final write of the routing record itself is not included in these measurements;
     - provider execution status for each request.
+  - **Who does what**: the application layer may assemble the routing record. The middleware
+    finalizes its latency fields and emits it exactly once.
   - **Operator-only**: the operator log record MAY include the count of policy-restricted models.
     Client-facing output MUST NOT include it (FR-005.5).
   - **Deferred to a later development phase**: Prometheus metrics and Langfuse tracing, as the
     phased-adoption clause of constitution v1.1.0 Principle V allows. The routing record MUST be
     structured so that both can be added later without changing routing logic.
   - **Long-term requirement (preserved)**: production observability with Prometheus metrics and
-    Langfuse tracing remains mandatory. A "Gateway metrics & tracing" feature MUST be specified
-    and completed before any production deployment that serves external traffic.
+    Langfuse tracing remains mandatory. The Gateway Metrics and Distributed Tracing feature
+    ([specs/002-gateway-observability/spec.md](../002-gateway-observability/spec.md)) MUST be
+    completed before any production deployment that serves external traffic.
 
 **FR-008 — Response Handling**
 
@@ -596,7 +706,8 @@ confirm that each produces exactly one structured routing record with all requir
   provider-specific model string MUST NOT be exposed.
 - **FR-008.3**: System MUST fully support plain-text and structured-output (JSON mode or response
   schema) requests. Requests with tool definitions or image content MUST be routed only to models
-  with the matching capability. Their tool and image fields MUST be passed to the provider
+  with the matching capability. (Image content is accepted only when the FR-001.8 image limit is
+  above its default of 0.) Their tool and image fields MUST be passed to the provider
   unchanged, and tool-call responses MUST be returned to the client unchanged. The gateway MUST NOT
   run tools itself.
 
@@ -610,7 +721,8 @@ confirm that each produces exactly one structured routing record with all requir
   | Scenario | HTTP | `code` |
   |----------|------|--------|
   | Missing, unknown, or disabled API key | 401 | `invalid_api_key` |
-  | Invalid request (schema, unsupported parameter value, no user text) | 400 | `invalid_request` |
+  | Request body larger than the configured limit (FR-001.8) | 413 | `payload_too_large` |
+  | Invalid request (schema, unsupported parameter value, no user text, too many messages or image attachments) | 400 | `invalid_request` |
   | Explicit model doesn't exist, or its existence must not be disclosed to this caller (identical responses) | 404 | `model_not_found` |
   | Required capabilities not supported by any configured model the caller is authorized to use (FR-005.2 step 2) | 422 | `unsupported_capability` |
   | Automatic routing; caller not authorized to use any model (step 1) | 403 | `no_eligible_model` |
@@ -621,18 +733,34 @@ confirm that each produces exactly one structured routing record with all requir
   | Unexpected internal failure | 500 | `internal_error` |
 
   The `type` field equals the code, except `authentication_error` (401) and
-  `invalid_request_error` (400), which keep OpenAI's type names. A provider rate limit that
-  persists after retries is reported as 502 `provider_error`, not 429; incoming rate limiting is
-  out of scope.
+  `invalid_request_error` (400 and 413), which keep OpenAI's type names. A provider rate limit
+  that persists after retries is reported as 502 `provider_error`, not 429; incoming rate limiting
+  is out of scope.
 - **FR-009.3**: Invalid model configuration MUST be detected at startup and MUST stop the gateway
   from serving traffic, with an error naming the offending entry and field.
 - **FR-009.4**: In this version, System MUST NOT fall back to a different model or provider after
-  a provider failure. For temporary errors only (timeout, rate limit, provider 5xx), System MUST
-  retry the same model up to the configured retry count (default 1, allowed range 0–2). Other
-  provider errors MUST NOT be retried. The number of attempts MUST be recorded in routing
-  metadata.
-- **FR-009.5**: Error responses MUST NOT expose stack traces, provider credentials, or raw provider
-  internals.
+  a provider failure. Retries on the **same** model follow these rules:
+  - **Retryable**: connection errors; timeouts (including HTTP 408); rate-limit errors (HTTP 429);
+    retryable provider 5xx errors (HTTP 500, 502, 503, 504, and 529 "overloaded").
+  - **Not retryable**:
+    - authentication (401) and authorization (403) failures;
+    - invalid requests (for example 400, 404, 413, 422, context-window or content-policy
+      rejections);
+    - unsupported capabilities or parameters;
+    - permanent provider errors (any other status, including 501 and 505, and malformed
+      responses).
+  - **Retry budget**: at most 2 retries after the initial attempt (configurable 0–2, default 2).
+  - **Backoff**: exponential, with a configurable base delay (default 0.5 s) doubled for each
+    retry (0.5 s, then 1 s). When the provider supplies a `Retry-After` value, the wait is the
+    larger of that value and the backoff delay.
+  - **Deadline**: a retry whose wait would end at or after the total request deadline
+    (FR-006.3) is not started, and the last error is returned.
+  - **Single retry mechanism**: these are the only retries. LiteLLM's retries and the provider
+    SDK clients' own retries MUST be disabled for gateway calls, so attempts are never multiplied.
+  - The number of attempts MUST be recorded in routing metadata.
+- **FR-009.5**: Error responses MUST NOT expose stack traces, provider credentials, raw provider
+  internals, or submitted values, including the `user` field. Validation errors name the
+  offending field in `param` but never echo its value.
 
 **FR-010 — Model Configuration**
 
@@ -678,13 +806,23 @@ listed here for traceability and refined in the implementation plan.
   environment variable unset and all non-loopback network access blocked. No paid or external
   provider may be called.
 - **NFR-011**: The application MUST emit structured, machine-parseable logs that include the
-  request identifier on every request-scoped entry.
+  request identifier on every request-scoped entry, and the client identifier on every entry
+  after authentication. Writing logs to files or the console MUST NOT block the asynchronous
+  request path.
 - **NFR-012**: Python dependencies MUST be managed with `uv`, with a committed lockfile.
 - **NFR-013**: The MVP MUST be deployable as a single application process or container. No
   external database, cache, or tracing service is required to run it.
-- **NFR-014**: Registry, metadata, and logging boundaries MUST be designed so that persistent
-  storage (PostgreSQL), caching (Redis), tracing (Langfuse), and orchestration (Kubernetes) can be
-  added later without changing routing logic.
+- **NFR-014**: The MVP MUST be ready for later integration of persistent storage (PostgreSQL),
+  caching (Redis), tracing (Langfuse), and orchestration (Kubernetes) without changing routing
+  logic. None of these is implemented in the MVP. Readiness is verified by four automated checks:
+  1. **Serializable routing records**: every routing record serializes to JSON and back without
+     loss.
+  2. **Provider-independent routing logic**: the domain layer imports no LiteLLM, provider SDK,
+     web-framework, API, or infrastructure module, and routing decisions depend only on the
+     inputs listed in FR-005.4.
+  3. **Passing architecture dependency tests**: the layer dependency test passes on every build.
+  4. **Configuration-driven provider integration**: adding a model for any supported provider
+     needs only configuration; execution is dispatched by the model's configured provider.
 
 ### Key Entities
 
@@ -757,11 +895,14 @@ listed here for traceability and refined in the implementation plan.
 - **SC-008**: An administrator can add a new model, or change routing priorities, and see the
   change take effect after a restart, with 0 code changes.
 - **SC-009**: Gateway routing overhead is measured with this benchmark:
-  - **Measurement boundary**: overhead per request = total gateway latency − provider latency,
-    both taken from the request's routing record. This covers everything from the request
-    arriving at the application to the response being ready, including authentication,
-    validation, classification, routing, response assembly, and logging, but excluding provider
-    execution. End-to-end client latency is reported for information only.
+  - **Measurement boundary**: the request middleware measures `latency_ms` from the moment the
+    request reaches the application until the response is prepared (status, headers, and body
+    ready to send). This covers authentication, request validation, classification, model
+    selection, response assembly, and normal logging. `provider_latency_ms` is the
+    provider-execution phase. Overhead per request is
+    `overhead_ms` = `latency_ms` − `provider_latency_ms`, read from the request's routing record.
+    The final write of the routing record itself is excluded. End-to-end client latency is
+    reported for information only.
   - **Setup**:
     - one gateway process with one worker, logging at INFO;
     - a reference registry of 20 mock models across 4 usage policies, using `echo` behavior with
@@ -786,9 +927,11 @@ listed here for traceability and refined in the implementation plan.
   invalid-request error.
 - `model: "auto"` triggers automatic routing. A specific model identifier is honored only if that
   model is eligible for the caller, and the gateway never silently substitutes another model.
-- API keys are issued outside the gateway (the administrator generates a key, gives it to the
-  client, and configures only its SHA-256 hash and granted usage policies through environment
-  variables or a secret store). Self-service key management is out of scope.
+- API keys are issued outside the gateway. The administrator generates a key with at least 128
+  bits of cryptographic randomness (FR-002.5), gives it to the client, and configures only its
+  SHA-256 hash and granted usage policies through environment variables or a secret store.
+  Self-service key management and key rotation are out of scope. A key is replaced by changing
+  its configured hash and restarting.
 - Request size is estimated with the deterministic approximation in FR-005.7, not with
   provider-specific tokenizers. **Context-length assumption**: the estimate may differ from a
   provider's actual token count by up to about ±30%. Administrators SHOULD set each model's
@@ -801,12 +944,19 @@ listed here for traceability and refined in the implementation plan.
 - Routing metadata is written to structured logs and returned to clients through
   `X-IntelliRoute-*` headers and the `intelliroute` response body field.
   Persistent storage of routing records is deferred until a database is introduced.
-- The default provider timeout is 30 seconds per attempt and can be configured globally and per
-  model. The default retry count for temporary errors is 1.
+- Provider timing defaults: 30 seconds per attempt (configurable globally and per model); a
+  total request deadline of 60 seconds; up to 2 retries for retryable errors, with exponential
+  backoff starting at 0.5 seconds (FR-006.3, FR-009.4). Backoff has no random jitter in the MVP,
+  so timing is reproducible in tests.
+- Image inputs are disabled by default (image limit 0, FR-001.8). The vision-routing behavior
+  applies only in deployments that raise the limit.
 - Provider credentials default to `optional`, so the gateway can run locally with only the mock
   provider. Production deployments declare the providers they depend on as `required`, so a
   missing credential fails startup instead of silently reducing capacity.
-- The MVP serves a single organization. Multi-tenant governance and billing are deferred.
+- The MVP serves a single organization. `client_id` serves as the tenant identifier in logs and
+  routing records (constitution Principle V). Usage policies control which models each client
+  may use, but they give no multi-tenant isolation guarantees (data separation, quotas, or
+  billing). Multi-tenant governance and billing are deferred.
 
 ## Dependencies
 
@@ -839,6 +989,8 @@ listed here for traceability and refined in the implementation plan.
 - Rate limiting, quotas, and throttling of incoming requests, per client or globally. These are
   deferred until shared state (Redis) is introduced. Provider-side rate-limit responses are still
   handled (FR-009.4).
+- API key rotation (more than one active key per client at a time) and self-service key
+  management.
 - OpenAI endpoints other than chat completions and model listing (embeddings, legacy
   completions, images, audio, assistants, batch).
 - Kubernetes deployment.

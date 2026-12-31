@@ -63,7 +63,7 @@ redefined. A reviewer who sees any relaxation of a MUST as a redefinition may in
 | `.specify/memory/constitution.md` | Principle V gains the phased-adoption clause; Sync Impact Report added | No change |
 | `specs/001-multi-llm-gateway-mvp/spec.md` | FR-007.5 deferral becomes compliant | FR-007.5 and Out of Scope must be changed to add a Prometheus `/metrics` endpoint and a Langfuse callback to the MVP |
 | `specs/001-multi-llm-gateway-mvp/plan.md` | The Complexity Tracking entry for Principle V closes | Plan adds `prometheus-client` and the Langfuse SDK as dependencies; NFR-013 must allow an optional Langfuse endpoint |
-| Follow-up feature | "Gateway metrics & tracing" spec required before production | Not needed (in MVP) |
+| Follow-up feature | Gateway Metrics and Distributed Tracing ([specs/002-gateway-observability/spec.md](../002-gateway-observability/spec.md)) required before production | Not needed (in MVP) |
 
 ## Approval procedure (per constitution Governance) — completed
 
@@ -71,6 +71,10 @@ redefined. A reviewer who sees any relaxation of a MUST as a redefinition may in
 2. ✅ `constitution.md` was updated to 1.1.0, with a Sync Impact Report. Commit it in its own
    pull request (or its own commit), separate from feature work.
 3. ✅ Checklist item CHK026 is resolved. Feature 001 complies with Principle V under the
-   phased-adoption clause.
-4. ⏳ Open follow-up, required by the clause: create and complete a "Gateway metrics & tracing"
-   feature spec before any production deployment that serves external traffic.
+   phased-adoption clause, once the follow-up spec below is committed (tasks.md Gate G1).
+4. ⏳ Open follow-up, required by the clause: the Gateway Metrics and Distributed Tracing feature
+   spec was created as a stub on 2026-12-31 at
+   [specs/002-gateway-observability/spec.md](../002-gateway-observability/spec.md).
+   - It must be **committed** so that it is tracked (Gate G1 in tasks.md), which is still
+     pending.
+   - It must be **completed** before any production deployment that serves external traffic.

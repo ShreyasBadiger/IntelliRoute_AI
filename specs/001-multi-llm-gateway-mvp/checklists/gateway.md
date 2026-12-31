@@ -22,9 +22,9 @@ requirements are *written*, not how the system behaves.
 - [x] CHK005 - Are requirements defined for which message roles are accepted (for example `system`, `developer`, `tool`) and how each role affects classification? [Gap, Spec §FR-001.1, §FR-004.2]
 - [x] CHK006 - Does the spec state that only user-role content is scanned for classification keywords, or does that rule exist only in the plan? [Gap, Plan R5, Spec §FR-004.2]
 - [x] CHK007 - Are requirements defined for unsupported generation parameters such as `n` > 1, or does that restriction appear only in the data model? [Gap, data-model.md §4, Spec §FR-001.1]
-- [ ] CHK008 - Are limits on request size (maximum body size, number of messages, number of images) specified, or explicitly deferred? [Gap, Non-Functional]
+- [x] CHK008 - Are limits on request size (maximum body size, number of messages, number of images) specified, or explicitly deferred? [Gap, Non-Functional]
 - [ ] CHK009 - Is the behavior specified for provider responses with a non-standard finish reason (for example `length` or `content_filter`)? [Gap, Spec §FR-008.1]
-- [ ] CHK010 - Are requirements defined for rotating API keys (more than one active key per client during rotation), or is rotation explicitly out of scope? [Gap, Spec §FR-002.3]
+- [x] CHK010 - Are requirements defined for rotating API keys (more than one active key per client during rotation), or is rotation explicitly out of scope? [Gap, Spec §FR-002.3]
 
 ## Requirement Clarity
 
@@ -34,7 +34,7 @@ requirements are *written*, not how the system behaves.
 - [ ] CHK014 - Is the valid range and direction of routing priority values (higher means preferred; bounds) stated in the spec? [Clarity, Spec §FR-003.1, data-model.md §2.1]
 - [x] CHK015 - Is "the model that actually served the request" in FR-008.2 defined as the public registry id rather than the provider's model string? [Ambiguity, Spec §FR-008.2]
 - [x] CHK016 - Is "passed through or ignored" for unknown request fields resolved into a single rule? [Ambiguity, Spec §Edge Cases, contracts/openapi.yaml ChatCompletionRequest]
-- [ ] CHK017 - Is "temporary error" defined as a closed list (timeout, rate limit, provider 5xx), and is it clear whether connection errors are included? [Clarity, Spec §FR-009.4, Plan R12]
+- [x] CHK017 - Is "temporary error" defined as a closed list (timeout, rate limit, provider 5xx), and is it clear whether connection errors are included? [Clarity, Spec §FR-009.4, Plan R12]
 - [x] CHK018 - Is the content and format of the routing reason specified well enough that two reviewers would agree whether a given reason is compliant? [Clarity, Measurability, Spec §FR-005.5]
 - [x] CHK019 - Is "secret-looking value" (FR-010.3) defined with explicit patterns, or is it left to judgment? [Ambiguity, Spec §FR-010.3, Plan R10]
 
@@ -57,7 +57,7 @@ requirements are *written*, not how the system behaves.
 - [x] CHK031 - Is SC-001 ("first successful request within 15 minutes") objectively verifiable, or should it be restated as a measurable checklist outcome? [Measurability, Spec §SC-001]
 - [ ] CHK032 - Is SC-008 measurable as written, and does it say whether a restart is acceptable downtime? [Clarity, Spec §SC-008]
 - [x] CHK033 - Do the acceptance scenarios for FR-007 (routing metadata) define the exact set of fields expected for each execution status? [Completeness, Spec §US6, §FR-007.1]
-- [ ] CHK034 - Is NFR-014 ("designed to support future integration") stated in a way that can be objectively checked? [Measurability, Spec §NFR-014]
+- [x] CHK034 - Is NFR-014 ("designed to support future integration") stated in a way that can be objectively checked? [Measurability, Spec §NFR-014]
 
 ## API Compatibility Requirements
 
@@ -70,7 +70,7 @@ requirements are *written*, not how the system behaves.
 ## Authentication Requirements
 
 - [x] CHK040 - Are authentication requirements specified for every endpoint, including the health endpoint being explicitly unauthenticated? [Coverage, Spec §FR-001.4, §FR-002.1]
-- [ ] CHK041 - Is the required minimum strength of API keys stated, as the premise that justifies unsalted SHA-256 storage? [Assumption, Spec §FR-002.4, Plan R9]
+- [x] CHK041 - Is the required minimum strength of API keys stated, as the premise that justifies unsalted SHA-256 storage? [Assumption, Spec §FR-002.4, Plan R9]
 - [x] CHK042 - Is it specified whether unknown and disabled keys produce identical error responses, so callers can't learn which keys exist? [Clarity, Spec §FR-002.2]
 - [x] CHK043 - Is the accepted credential format (bearer scheme, header name, case sensitivity) unambiguous? [Clarity, Spec §FR-002.1]
 
@@ -100,12 +100,12 @@ requirements are *written*, not how the system behaves.
 
 - [x] CHK057 - Is the defined behavior for each provider failure class (timeout, rate limit, 5xx, 4xx, malformed response, missing usage) documented with its retry eligibility and resulting client error? [Completeness, Spec §FR-009.2, §FR-009.4, §Edge Cases]
 - [x] CHK058 - Is it specified whether a provider rate-limit response that persists after retries is shown to the client as 502 or as 429? [Ambiguity, Spec §FR-009.2]
-- [ ] CHK059 - Is the maximum total request latency (per-attempt timeout × (retries + 1)) stated as a client-facing expectation? [Clarity, Spec §FR-006.3]
+- [x] CHK059 - Is the maximum total request latency (per-attempt timeout × (retries + 1)) stated as a client-facing expectation? [Clarity, Spec §FR-006.3]
 - [x] CHK060 - Does every error type have a defined message policy that rules out provider internals, credentials, and prompt content? [Completeness, Spec §FR-009.5]
 
 ## Security Requirements
 
-- [ ] CHK061 - Are data-handling rules for client-supplied identifiers (for example the OpenAI `user` field) specified with respect to logging and pass-through? [Gap, Spec §FR-007.4]
+- [x] CHK061 - Are data-handling rules for client-supplied identifiers (for example the OpenAI `user` field) specified with respect to logging and pass-through? [Gap, Spec §FR-007.4]
 - [x] CHK062 - Are the redaction requirements for logs, routing records, error bodies, and the model list endpoint consistent and complete? [Consistency, Spec §FR-007.4, §FR-009.5, Plan §Security design]
 - [x] CHK063 - Is a requirement stated that third-party library logging (for example provider SDK debug output) must not emit prompt or credential content? [Gap, Plan R13, Constitution §II]
 - [x] CHK064 - Does the spec specify which configuration files may be committed and which must never be committed (client key hashes, `.env`)? [Completeness, Spec §FR-010.3, contracts/configuration.md]
@@ -123,7 +123,7 @@ requirements are *written*, not how the system behaves.
 - [x] CHK070 - Are streaming, provider fallback, hot reload, admin APIs, and tools executed by the gateway listed as out of scope, with no requirement elsewhere that contradicts them? [Consistency, Spec §Out of Scope]
 - [x] CHK071 - Is the assumption that models with missing credentials become unavailable (rather than failing startup) reconciled with the constitution's fail-fast rule for invalid configuration? [Assumption, Conflict, Spec §Assumptions, Constitution §Technology Stack]
 - [ ] CHK072 - Are the external dependencies (provider accounts, the vLLM endpoint, the LiteLLM version range) documented with what happens when each is unavailable? [Dependency, Spec §Dependencies]
-- [ ] CHK073 - Is the "single organization" assumption reconciled with the usage-policy mechanism, so that no multi-tenant guarantees are implied? [Assumption, Spec §Assumptions, §FR-002.3]
+- [x] CHK073 - Is the "single organization" assumption reconciled with the usage-policy mechanism, so that no multi-tenant guarantees are implied? [Assumption, Spec §Assumptions, §FR-002.3]
 
 ## Notes
 
@@ -220,3 +220,45 @@ needed):
   unavailable, are not documented in the spec.
 - **CHK073**: the spec doesn't state that usage policies give no multi-tenant isolation
   guarantee.
+
+## Review Pass 3 (2026-12-31, after the analysis remediation decisions)
+
+Re-checked against the updated spec, plan, research, data model, and contracts. An item is marked
+`[x]` only where the requirement or plan text now satisfies it. Nothing that depends on
+implementation was marked.
+
+Newly verified `[x]`:
+
+- **CHK008** spec FR-001.8: configurable limits on body size (1 MB, 413), messages (256), and
+  images (0), with acceptance scenarios US5-11 and US5-12
+- **CHK010** spec FR-002.5 and Out of Scope: API key rotation is explicitly out of MVP scope
+- **CHK017** spec FR-009.4 and research R12: closed lists of retryable errors (connection,
+  timeout, 429, 500/502/503/504/529) and non-retryable errors
+- **CHK034** spec NFR-014: four objectively checkable criteria, mapped to tests in research R23
+- **CHK041** spec FR-002.5: at least 128 bits of randomness, plus a 22-character minimum at
+  runtime
+- **CHK059** spec FR-006.3: a total request deadline (default 60 s) bounds the client's wait
+- **CHK061** spec FR-001.9, FR-007.4, and FR-009.5: `user` may be forwarded, but is never
+  logged, put in metadata, or echoed in errors
+- **CHK073** spec Assumptions: single organization; `client_id` is the tenant identifier; usage
+  policies give no multi-tenant isolation guarantees
+
+Re-checked and still satisfied after the amendments: CHK016, CHK022, CHK025, CHK027, CHK030,
+CHK036, CHK037, CHK057, CHK062, CHK065, CHK066.
+
+**Remaining unresolved** (8; none blocks `/speckit-implement`; each needs an owner decision or a
+spec amendment that wasn't part of this approval):
+
+- **CHK001**: FR-001.4 (health) and FR-001.5 (`/v1/models`) still have no acceptance scenario in
+  the spec. Tasks T029 and T070 test them.
+- **CHK009**: handling of `length` and `content_filter` finish reasons isn't stated
+  (pass-through is implied).
+- **CHK014**: the priority range (0–1000) is only in data-model.md.
+- **CHK032**: SC-008 doesn't say whether restart downtime is acceptable.
+- **CHK038**: no rule reserves the `intelliroute` and `X-IntelliRoute-*` namespaces against
+  OpenAI collisions.
+- **CHK046**: validity of unused policies, and of clients whose policies match no model, isn't
+  stated.
+- **CHK068**: no concurrency expectation outside the SC-009 benchmark.
+- **CHK072**: the LiteLLM version range, and behavior when each dependency is unavailable, aren't
+  documented in the spec.

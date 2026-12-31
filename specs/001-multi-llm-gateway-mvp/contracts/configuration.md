@@ -83,9 +83,10 @@ models:
     priorities: { simple: 100, moderate: 100, complex_reasoning: 100, structured_extraction: 100 }
     allowed_policies: [general]
     mock:                               # only allowed when provider: mock
-      behavior: echo                    # echo|fixed|timeout|error|transient_then_success|no_usage|malformed
-      latency_ms: 0
-      fixed_content: null
+      behavior: echo                    # echo|fixed|timeout|connection_error|transient|rate_limited|error|transient_then_success|no_usage|malformed
+      latency_ms: 0                     # simulated slowness (combine with a short timeout_s to force real timeouts)
+      fixed_content: null               # only with behavior: fixed
+      retry_after_s: null               # only with behavior: rate_limited (simulated Retry-After)
 ```
 
 **Rejected at startup** (examples):
@@ -98,7 +99,8 @@ models:
 - A policy that isn't declared under `policies`.
 - `api_key_env` missing for a provider that requires it.
 - `api_base` missing for `vllm`, or containing userinfo or a query string.
-- A `mock` block on a provider other than `mock`.
+- A `mock` block on a provider other than `mock`, or `retry_after_s` on a mock behavior other
+  than `rate_limited`.
 - `mock` listed under `providers`, or a `credentials` value other than `required` or `optional`.
 - A `required` vllm provider with an enabled model that has no `api_key_env`.
 - Any literal credential field (`api_key`, `token`, ...), because unknown keys are rejected.
@@ -139,6 +141,7 @@ classification_capabilities:
 
 The following must hold:
 
+- `version` equals `1` (data-model `RoutingFile.version`).
 - `moderate_min_tokens < complex_min_tokens < long_context_min_tokens`.
 - `moderate_min_turns < complex_min_turns`.
 - Keywords are non-empty, lowercase, and unique within each list.
@@ -162,13 +165,21 @@ clients:
 
 The following must hold:
 
+- `version` equals `1` (data-model `ClientsFile.version`).
 - `client_id` and `key_sha256` are unique.
 - `key_sha256` matches `^[0-9a-f]{64}$`.
 - Every policy is declared in `models.yaml`.
 
-To generate a key and its hash:
+**Key strength** (spec FR-002.5): every key MUST carry at least 128 bits from a cryptographically
+secure generator. The command below produces 256 bits:
 `python -c "import secrets,hashlib;k='ir_'+secrets.token_urlsafe(32);print(k);print(hashlib.sha256(k.encode()).hexdigest())"`.
-Give the client the first line and store only the second.
+Give the client the first line and store only the second. The gateway rejects any presented key
+shorter than 22 characters before hashing it.
+
+**No usable key is shipped**: `config/clients.example.yaml` contains only a placeholder hash
+that matches no real key. For local development, generate your own key with the command above
+and put its hash in the git-ignored `config/clients.local.yaml`. Key rotation (two active keys
+for one client) is out of MVP scope.
 
 ## 4. Environment variables
 
@@ -177,8 +188,13 @@ Give the client the first line and store only the second.
 | `INTELLIROUTE_MODELS_FILE` | Path to `models.yaml` | `config/models.yaml` |
 | `INTELLIROUTE_ROUTING_FILE` | Path to `routing.yaml` | `config/routing.yaml` |
 | `INTELLIROUTE_CLIENTS_FILE` | Path to the clients file | **required** |
-| `INTELLIROUTE_DEFAULT_TIMEOUT_S` | Per-attempt provider timeout | `30` |
-| `INTELLIROUTE_RETRY_COUNT` | Same-model retries for transient errors (0–2) | `1` |
+| `INTELLIROUTE_DEFAULT_TIMEOUT_S` | Per-attempt provider timeout (capped by the time left before the deadline) | `30` |
+| `INTELLIROUTE_RETRY_COUNT` | Same-model retries after the first attempt, for retryable errors only (0–2) | `2` |
+| `INTELLIROUTE_RETRY_BACKOFF_BASE_S` | Exponential backoff base: waits are base, then 2 × base (no jitter) | `0.5` |
+| `INTELLIROUTE_TOTAL_DEADLINE_S` | Total request deadline covering all attempts and waits | `60` |
+| `INTELLIROUTE_MAX_REQUEST_BYTES` | Maximum request body size; larger bodies get 413 | `1048576` (1 MB) |
+| `INTELLIROUTE_MAX_MESSAGES` | Maximum messages per request; more get 400 | `256` |
+| `INTELLIROUTE_MAX_IMAGES` | Maximum image parts per request; more get 400 (`0` disables images) | `0` |
 | `INTELLIROUTE_LOG_LEVEL` | Log level | `INFO` |
 | `INTELLIROUTE_HOST`, `INTELLIROUTE_PORT` | Bind address | `0.0.0.0`, `8000` |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, … | Provider credentials, named by each model's `api_key_env` | unset |
