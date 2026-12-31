@@ -26,8 +26,11 @@ async def get_health(app_factory: AppFactory, **kwargs: object) -> httpx.Respons
 async def test_health_is_ok_with_available_models(client: httpx.AsyncClient) -> None:
     fixture = yaml.safe_load((FIXTURES / "models.test.yaml").read_text(encoding="utf-8"))
     total = len(fixture["models"])
-    # mock-disabled is disabled; test-openai-small has no credentials in tests.
-    unavailable = 2
+    # Tests clear every provider credential, so only enabled mock models are available.
+    unavailable = sum(
+        1 for m in fixture["models"] if not m.get("enabled", True) or m["provider"] != "mock"
+    )
+    assert unavailable > 0
     response = await client.get("/health")
     assert response.status_code == 200
     body = response.json()

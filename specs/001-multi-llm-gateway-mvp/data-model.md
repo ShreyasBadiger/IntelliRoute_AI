@@ -61,7 +61,7 @@ One routable model, built from a validated `ModelConfig` (section 3.2) at startu
 | `priorities` | `Mapping[Classification, int]` | Values from 0 to 1000; higher means preferred. A classification that is left out makes the model ineligible for it (Clarification Q1). |
 | `allowed_policies` | `frozenset[str]` | Non-empty; every entry is a policy name defined in the registry. |
 | `timeout_s` | `float` | > 0. Inherits the global default when not set in config. |
-| `billing` | `BillingTier` | Default `paid`; `mock` models are always `free`. A `free` model has `input_price_per_mtok` = `output_price_per_mtok` = 0. Never a routing input (spec FR-005.4, FR-010.5). |
+| `billing` | `BillingTier` | Default `paid`; `mock` models are always `free`. A `free` model of a non-mock provider has `input_price_per_mtok` = `output_price_per_mtok` = 0; mock models may carry synthetic prices for cost-ranking tests. Never a routing input (spec FR-005.4, FR-010.5). |
 | `execution` | `ExecutionTarget` | `api_key_env: str or None`, `api_base: str or None`, `mock: MockBehavior or None`. Used only by infrastructure; never serialized to clients. `MockBehavior` = `kind: MockBehaviorKind`, `latency_ms: int ≥ 0` (simulated slowness), `fixed_content: str or None` (only with `fixed`), `retry_after_s: float ≥ 0 or None` (only with `rate_limited`). |
 
 ### 2.2 `ModelRegistry`
@@ -346,7 +346,8 @@ Checks that span several fields:
   `gemini/`, `groq/`, `openrouter/`, `hosted_vllm/` (vllm), or `mock/` (spec FR-006.4;
   owner-approved). Exact, case-sensitive match on the text before the first `/`, with a
   non-empty identifier after it; enforced for every entry during configuration loading.
-- `billing: free` requires both prices to be 0; a `mock` model can't be declared `paid`; a
+- `billing: free` on a non-mock provider requires both prices to be 0 (mock models are always
+  free and may carry synthetic prices); a `mock` model can't be declared `paid`; a
   `paid` model's `allowed_policies` must not include any of `free_only_policies` (spec
   FR-010.5).
 - `free_only_policies` ⊆ `policies`.

@@ -7,11 +7,15 @@ id, and the field path, but never the offending value.
 from __future__ import annotations
 
 import copy
+from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
+from intelliroute.domain.types import Provider
 from intelliroute.infrastructure.config.schemas import (
+    PROVIDER_MODEL_PREFIXES,
     ClientsFile,
     ConfigurationError,
     ModelsFile,
@@ -19,6 +23,8 @@ from intelliroute.infrastructure.config.schemas import (
     check_client_policies,
     validate_document,
 )
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
 
 VALID_HASH_A = "a" * 64
 VALID_HASH_B = "b" * 64
@@ -415,3 +421,161 @@ def test_documents_are_not_mutated() -> None:
     original = copy.deepcopy(doc)
     validate_document(ModelsFile, doc, "models.yaml")
     assert doc == original
+
+
+# --- Amendment A1: Groq, OpenRouter, provider prefixes, billing (T084) ---------------------------
+
+GROQ_MODEL = "groq/llama-3.1-8b-instant"
+OPENROUTER_MODEL = "openrouter/meta-llama/llama-3.3-70b-instruct:free"
+
+
+def hosted_entry(provider: str, provider_model: str, **overrides: Any) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "id": f"{provider}-model",
+        "provider": provider,
+        "provider_model": provider_model,
+        "capabilities": ["chat"],
+        "context_window": 8192,
+        "pricing": {"input_per_mtok": "0", "output_per_mtok": "0"},
+        "billing": "free",
+        "priorities": {"simple": 100},
+        "allowed_policies": ["general"],
+        "api_key_env": f"{provider.upper()}_API_KEY",
+    }
+    entry.update(overrides)
+    return entry
+
+
+def with_entry(entry: dict[str, Any], **top_level: Any) -> dict[str, Any]:
+    doc = models_doc()
+    doc["models"].append(entry)
+    doc.update(top_level)
+    return doc
+
+
+def test_valid_groq_and_openrouter_entries_are_accepted() -> None:
+    doc = models_doc()
+    doc["models"] += [
+        hosted_entry("groq", GROQ_MODEL),
+        hosted_entry("openrouter", OPENROUTER_MODEL),
+    ]
+    models = validate_document(ModelsFile, doc, "models.yaml")
+    assert {m.id: m.provider for m in models.models}["groq-model"] is Provider.GROQ
+    assert {m.id: m.provider for m in models.models}["openrouter-model"] is Provider.OPENROUTER
+
+
+@pytest.mark.parametrize("provider", ["groq", "openrouter"])
+def test_api_key_env_is_required_for_free_tier_providers(provider: str) -> None:
+    entry = hosted_entry(provider, GROQ_MODEL if provider == "groq" else OPENROUTER_MODEL)
+    del entry["api_key_env"]
+    _reject(ModelsFile, with_entry(entry), "models[3]", "api_key_env", provider)
+
+
+def test_prefix_table_covers_every_provider() -> None:
+    assert set(PROVIDER_MODEL_PREFIXES) == set(Provider)
+
+
+WRONG_PREFIX_CASES = [
+    ("openai", "anthropic/claude-sonnet-4-5"),
+    ("anthropic", "openai/gpt-4o-mini"),
+    ("gemini", "openai/gpt-4o-mini"),
+    ("groq", "openai/gpt-4o"),
+    ("openrouter", "groq/llama-3.1-8b-instant"),
+    ("vllm", "openai/gpt-4o-mini"),
+    ("mock", "openai/gpt-4o-mini"),
+]
+
+
+@pytest.mark.parametrize(("provider", "provider_model"), WRONG_PREFIX_CASES)
+def test_provider_prefix_mismatch_is_rejected(provider: str, provider_model: str) -> None:
+    entry = hosted_entry(provider, provider_model)
+    if provider == "vllm":
+        entry["api_base"] = "http://vllm.internal:8000/v1"
+        del entry["api_key_env"]
+    if provider == "mock":
+        del entry["api_key_env"]
+    expected = PROVIDER_MODEL_PREFIXES[Provider(provider)] + "/"
+    message = _reject(ModelsFile, with_entry(entry), "models[3]", "provider_model", expected)
+    assert provider_model not in message
+
+
+@pytest.mark.parametrize(
+    "provider_model",
+    ["OpenAI/gpt-4o-mini", "groq/", "groq", "/llama-3.1-8b-instant"],
+    ids=["wrong-case", "no-identifier", "no-separator", "empty-prefix"],
+)
+def test_malformed_prefixes_are_rejected(provider_model: str) -> None:
+    provider = "openai" if provider_model.startswith("OpenAI") else "groq"
+    entry = hosted_entry(provider, provider_model)
+    _reject(ModelsFile, with_entry(entry), "models[3]", "provider_model")
+
+
+def test_disabled_model_with_wrong_prefix_is_still_rejected() -> None:
+    entry = hosted_entry("groq", "openai/gpt-4o", enabled=False)
+    _reject(ModelsFile, with_entry(entry), "models[3]", "provider_model", "groq/")
+
+
+def test_free_model_with_a_price_is_rejected_for_real_providers() -> None:
+    entry = hosted_entry(
+        "groq", GROQ_MODEL, pricing={"input_per_mtok": "0.10", "output_per_mtok": "0"}
+    )
+    _reject(ModelsFile, with_entry(entry), "models[3]", "billing 'free'", "zero")
+
+
+def test_priced_mock_model_stays_valid_and_free() -> None:
+    doc = models_doc()
+    doc["models"][2]["pricing"] = {"input_per_mtok": "3.00", "output_per_mtok": "15.00"}
+    models = validate_document(ModelsFile, doc, "models.yaml")
+    assert models.models[2].resolved_billing.value == "free"
+
+
+def test_mock_model_declared_paid_is_rejected() -> None:
+    doc = models_doc()
+    doc["models"][2]["billing"] = "paid"
+    _reject(ModelsFile, doc, "models[2]", "mock-general", "paid")
+
+
+def test_billing_defaults() -> None:
+    models = validate_document(ModelsFile, models_doc(), "models.yaml")
+    billing = {m.id: m.resolved_billing.value for m in models.models}
+    assert billing == {"fast-small": "paid", "onprem-llama": "paid", "mock-general": "free"}
+
+
+@pytest.mark.parametrize("explicit", [True, False], ids=["explicit-paid", "default-paid"])
+def test_paid_model_on_free_only_policy_is_rejected(explicit: bool) -> None:
+    doc = models_doc()
+    doc["policies"].append("free-dev")
+    doc["free_only_policies"] = ["free-dev"]
+    paid = doc["models"][0]
+    paid["allowed_policies"] = ["general", "free-dev"]
+    if explicit:
+        paid["billing"] = "paid"
+    _reject(ModelsFile, doc, "models[0]", "fast-small", "free-dev")
+
+
+def test_free_model_on_free_only_policy_is_accepted() -> None:
+    doc = with_entry(hosted_entry("groq", GROQ_MODEL, allowed_policies=["free-dev"]))
+    doc["policies"].append("free-dev")
+    doc["free_only_policies"] = ["free-dev"]
+    models = validate_document(ModelsFile, doc, "models.yaml")
+    assert models.free_only_policies == ["free-dev"]
+
+
+def test_undeclared_free_only_policy_is_rejected() -> None:
+    doc = models_doc()
+    doc["free_only_policies"] = ["ghost"]
+    _reject(ModelsFile, doc, "free_only_policies", "ghost")
+
+
+def test_openrouter_free_model_strings_are_not_secrets() -> None:
+    entry = hosted_entry("openrouter", "openrouter/deepseek/deepseek-r1-0528-qwen3-8b:free")
+    validate_document(ModelsFile, with_entry(entry), "models.yaml")
+
+
+@pytest.mark.parametrize(
+    "relative_path",
+    ["config/models.yaml", "config/models.mock.yaml", "tests/fixtures/models.test.yaml"],
+)
+def test_existing_configurations_still_validate(relative_path: str) -> None:
+    raw = yaml.safe_load((REPO_ROOT / relative_path).read_text(encoding="utf-8"))
+    validate_document(ModelsFile, raw, relative_path)

@@ -51,7 +51,14 @@ def single_model_doc(provider: str, policy: str | None, enabled: bool) -> dict[s
     }
     doc: dict[str, Any] = {
         "version": 1,
-        "policies": ["general", "internal-only", "sensitive-data", "text-only", "unassigned"],
+        "policies": [
+            "general",
+            "internal-only",
+            "sensitive-data",
+            "text-only",
+            "unassigned",
+            "free-dev",
+        ],
         "models": [model],
     }
     if policy is not None:
@@ -70,6 +77,8 @@ PROVIDER_POLICIES = [
     ("openai", "required"),
     ("openai", "optional"),
     ("openai", None),
+    ("groq", None),
+    ("openrouter", None),
     ("mock", None),
 ]
 
@@ -79,7 +88,7 @@ PROVIDER_POLICIES = [
 @pytest.mark.parametrize(
     ("provider", "policy"),
     PROVIDER_POLICIES,
-    ids=["required", "optional", "undeclared", "mock"],
+    ids=["required", "optional", "undeclared", "groq-undeclared", "openrouter-undeclared", "mock"],
 )
 def test_credential_matrix(
     tmp_path: Path,
@@ -140,11 +149,16 @@ def test_fixture_configuration_loads(caplog: pytest.LogCaptureFixture) -> None:
 
     events = formatted(caplog.records)
     unavailable = sorted(e["model_id"] for e in events if e["event"] == "model_unavailable")
-    assert unavailable == ["mock-disabled", "test-openai-small"]
+    assert unavailable == [
+        "mock-disabled",
+        "test-groq-free",
+        "test-openai-small",
+        "test-openrouter-free",
+    ]
     loaded_events = [e for e in events if e["event"] == "config_loaded"]
     assert len(loaded_events) == 1
     assert loaded_events[0]["models_total"] == len(ids)
-    assert loaded_events[0]["models_available"] == len(ids) - 2
+    assert loaded_events[0]["models_available"] == len(ids) - len(unavailable)
     for event in events:
         text = json.dumps(event)
         assert "key_sha256" not in text

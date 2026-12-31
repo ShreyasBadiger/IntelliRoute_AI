@@ -900,7 +900,7 @@ confirm that each produces exactly one structured routing record with all requir
 
   | Condition | Examples | Result |
   |-----------|----------|--------|
-  | **Invalid model configuration** | Schema violation, unknown provider or capability, malformed credential variable name, a credential variable missing for a provider that needs one (OpenAI, Anthropic, Gemini, Groq, OpenRouter), a provider model string without its provider's prefix (FR-006.4), a `paid` model attached to a free-only policy or a `free` model with a non-zero price (FR-010.5), a literal secret, a mock model declaring credentials | Startup fails (FR-009.3) |
+  | **Invalid model configuration** | Schema violation, unknown provider or capability, malformed credential variable name, a credential variable missing for a provider that needs one (OpenAI, Anthropic, Gemini, Groq, OpenRouter), a provider model string without its provider's prefix (FR-006.4), a `paid` model attached to a free-only policy or a non-mock `free` model with a non-zero price (FR-010.5), a literal secret, a mock model declaring credentials | Startup fails (FR-009.3) |
   | **Missing required credentials** | A provider declared `credentials: required` has an enabled model whose credential variable is unset or empty | Startup fails; the error names the provider, the model, and the variable name, never a value |
   | **Missing optional credentials** | A provider declared `credentials: optional`, or not declared (the default), has an enabled model whose credential variable is unset or empty | Startup succeeds; the model is unavailable with reason `credentials_missing`, logged once by model id |
 
@@ -909,8 +909,11 @@ confirm that each produces exactly one structured routing record with all requir
     external API keys.
 - **FR-010.5**: Paid-model authorization MUST be explicit:
   - Each model is labeled `billing: free` or `billing: paid` in configuration. The default is
-    `paid` for every provider except `mock`, which is always `free`. A `free` model MUST have
-    zero input and output prices.
+    `paid` for every provider except `mock`, which is always `free`. A `free` model of a real
+    provider (any provider other than `mock`) MUST have zero input and output prices. Mock models
+    never bill anything, so they MAY carry synthetic non-zero prices, used only to exercise cost
+    ranking and cost estimation (FR-005.7); they remain `free` (owner-approved clarification
+    2026-12-31, option A).
   - The models file MAY list `free_only_policies` (a subset of its policies). A `paid` model
     MUST NOT list any free-only policy in its allowed policies; startup fails otherwise.
   - A client is authorized for paid models only through a policy that a paid model allows.

@@ -1,8 +1,10 @@
 # Test registry (T019). Mock models only, except test-openai-small, which exists solely to exercise
 # the credentials_missing availability state and is never executed (no credentials in tests).
 version: 1
-policies: [general, internal-only, sensitive-data, text-only, unassigned]
+policies: [general, internal-only, sensitive-data, text-only, unassigned, free-dev]
 # "unassigned" is declared but no model allows it, so client-unassigned is authorized for no model.
+# "free-dev" is free-only (Amendment A1): only billing-free models may allow it.
+free_only_policies: [free-dev]
 
 models:
   # --- General-purpose models -------------------------------------------------------------------
@@ -203,3 +205,38 @@ models:
     allowed_policies: [general]
     timeout_s: 0.1
     mock: { behavior: echo, latency_ms: 500 }
+
+  # --- Free-tier models for the free-only `free-dev` policy (Amendment A1) --------------------------
+  # The Groq and OpenRouter models stay credentials_missing in tests, because conftest clears
+  # GROQ_API_KEY and OPENROUTER_API_KEY. mock-free keeps free-dev usable without keys.
+  - id: test-groq-free
+    provider: groq
+    provider_model: groq/llama-3.1-8b-instant
+    capabilities: [chat]
+    context_window: 131072
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    billing: free
+    priorities: { simple: 300, moderate: 300 }
+    allowed_policies: [free-dev]
+    api_key_env: GROQ_API_KEY
+
+  - id: test-openrouter-free
+    provider: openrouter
+    provider_model: openrouter/meta-llama/llama-3.3-70b-instruct:free
+    capabilities: [chat]
+    context_window: 65536
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    billing: free
+    priorities: { moderate: 200, complex_reasoning: 200 }
+    allowed_policies: [free-dev]
+    api_key_env: OPENROUTER_API_KEY
+
+  - id: mock-free
+    provider: mock
+    provider_model: mock/free
+    capabilities: [chat, structured_output]
+    context_window: 16000
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    priorities: { simple: 100, moderate: 100, structured_extraction: 100 }
+    allowed_policies: [free-dev]
+    mock: { behavior: echo }

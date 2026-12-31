@@ -111,7 +111,9 @@ models:
   after the prefix, applies to disabled entries too, and runs during configuration loading. This
   keeps each credential with the vendor it belongs to. The error names the entry, field, and
   expected prefix, never the configured value.
-- `billing: free` with a non-zero price; `billing: paid` on a `mock` model; a `paid` model
+- `billing: free` with a non-zero price on a non-mock provider (mock models are always free and
+  may carry synthetic prices, used only for cost-ranking tests); `billing: paid` on a `mock`
+  model; a `paid` model
   (including one that leaves `billing` out) whose `allowed_policies` include a policy listed in
   `free_only_policies`; a `free_only_policies` entry that isn't declared under `policies`
   (spec FR-010.5).

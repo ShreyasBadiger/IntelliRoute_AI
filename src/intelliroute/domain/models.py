@@ -15,6 +15,7 @@ from typing import TypeVar
 
 from intelliroute.domain.types import (
     AvailabilityReason,
+    BillingTier,
     Capability,
     Classification,
     MockBehaviorKind,
@@ -82,6 +83,7 @@ class ModelDefinition:
     priorities: Mapping[Classification, int]
     allowed_policies: frozenset[str]
     timeout_s: float
+    billing: BillingTier = BillingTier.PAID
     execution: ExecutionTarget = field(default_factory=ExecutionTarget, repr=False)
 
     def __post_init__(self) -> None:
@@ -105,6 +107,13 @@ class ModelDefinition:
             raise ValueError("ModelDefinition.timeout_s must be > 0")
         if self.available != (self.availability_reason is AvailabilityReason.ENABLED):
             raise ValueError("ModelDefinition.available must match availability_reason")
+        # Mock models never bill anything; their synthetic prices only exercise cost ranking.
+        if (
+            self.billing is BillingTier.FREE
+            and self.provider is not Provider.MOCK
+            and (self.input_price_per_mtok != 0 or self.output_price_per_mtok != 0)
+        ):
+            raise ValueError("ModelDefinition with billing 'free' must have zero prices")
         object.__setattr__(self, "capabilities", frozenset(self.capabilities))
         object.__setattr__(self, "allowed_policies", frozenset(self.allowed_policies))
         object.__setattr__(self, "priorities", _frozen_mapping(self.priorities))

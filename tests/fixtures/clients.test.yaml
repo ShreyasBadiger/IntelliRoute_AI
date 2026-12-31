@@ -22,3 +22,6 @@ clients:
   - client_id: client-unassigned
     key_sha256: "586a421062d1a332f73bb105aa003e26e3b5af537d06d1a8c5d737adcf4120a1"
     policies: [unassigned]
+  - client_id: client-free-dev
+    key_sha256: "ceeed2ca66f567d668aef4fe953bb6e92abf44b0514024be033d482ee9c050f9"
+    policies: [free-dev]

@@ -124,6 +124,7 @@ def _to_definition(
         priorities=dict(entry.priorities),
         allowed_policies=frozenset(entry.allowed_policies),
         timeout_s=entry.timeout_s if entry.timeout_s is not None else default_timeout_s,
+        billing=entry.resolved_billing,
         execution=ExecutionTarget(
             api_key_env=entry.api_key_env,
             api_base=str(entry.api_base) if entry.api_base is not None else None,

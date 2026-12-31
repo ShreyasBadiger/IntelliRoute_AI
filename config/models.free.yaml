@@ -1,0 +1,60 @@
+# Free-tier development registry (contracts/configuration.md §1a; Amendment A1).
+#
+# For development without paid subscriptions. Every provider is optional, so a model whose key
+# isn't set is simply unavailable (credentials_missing); mock-general keeps the gateway usable with
+# no keys at all. Every model here is `billing: free`, and `general` is free-only, so no request
+# under this file can reach a paid model (spec FR-010.5).
+#
+# IMPORTANT:
+# - Model identifiers, capabilities, context windows, and quotas below are EXAMPLES. Free-tier
+#   catalogs change over time: verify each entry against the provider's current documentation and
+#   declare only the capabilities that specific model supports (spec FR-003.4).
+# - Free tiers may use prompts for training. Use them for NON-CONFIDENTIAL development data only.
+# - Keys come only from the environment variables named by api_key_env; never put keys here.
+version: 1
+policies: [general]
+free_only_policies: [general]
+
+models:
+  - id: groq-llama-fast
+    provider: groq
+    provider_model: groq/llama-3.1-8b-instant          # verify in the GroqCloud model catalog
+    capabilities: [chat]                                 # declare only what this model supports
+    context_window: 131072
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    billing: free
+    priorities: { simple: 800, moderate: 600 }
+    allowed_policies: [general]
+    api_key_env: GROQ_API_KEY
+
+  - id: openrouter-llama-free
+    provider: openrouter
+    provider_model: openrouter/meta-llama/llama-3.3-70b-instruct:free   # `:free` variant; verify availability
+    capabilities: [chat]
+    context_window: 65536
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    billing: free
+    priorities: { moderate: 700, complex_reasoning: 300 }
+    allowed_policies: [general]
+    api_key_env: OPENROUTER_API_KEY
+
+  - id: gemini-flash-free
+    provider: gemini
+    provider_model: gemini/gemini-2.0-flash             # Google AI Studio free tier; verify limits
+    capabilities: [chat, structured_output, vision, long_context]
+    context_window: 1000000
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    billing: free
+    priorities: { simple: 700, moderate: 700, structured_extraction: 600 }
+    allowed_policies: [general]
+    api_key_env: GEMINI_API_KEY
+
+  - id: mock-general                                     # always available; no key needed
+    provider: mock
+    provider_model: mock/general
+    capabilities: [chat, structured_output, advanced_reasoning, tool_calling, vision]
+    context_window: 32000
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    priorities: { simple: 100, moderate: 100, complex_reasoning: 100, structured_extraction: 100 }
+    allowed_policies: [general]
+    mock: { behavior: echo }

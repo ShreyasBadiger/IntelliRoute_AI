@@ -25,8 +25,17 @@ class Provider(StrEnum):
     OPENAI = "openai"
     ANTHROPIC = "anthropic"
     GEMINI = "gemini"
+    GROQ = "groq"
+    OPENROUTER = "openrouter"
     VLLM = "vllm"
     MOCK = "mock"
+
+
+class BillingTier(StrEnum):
+    """Configured billing label; never a routing input (spec FR-010.5)."""
+
+    FREE = "free"
+    PAID = "paid"
 
 
 class AvailabilityReason(StrEnum):

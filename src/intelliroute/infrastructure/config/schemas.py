@@ -24,6 +24,7 @@ from pydantic import (
 
 from intelliroute.domain.models import IDENTIFIER_PATTERN
 from intelliroute.domain.types import (
+    BillingTier,
     Capability,
     Classification,
     CredentialPolicy,
@@ -34,7 +35,21 @@ from intelliroute.domain.types import (
 ID_REGEX = IDENTIFIER_PATTERN.pattern
 ENV_NAME_REGEX = r"^[A-Z][A-Z0-9_]*$"
 KEY_SHA256_REGEX = r"^[0-9a-f]{64}$"
-PROVIDERS_REQUIRING_API_KEY_ENV = frozenset({Provider.OPENAI, Provider.ANTHROPIC, Provider.GEMINI})
+PROVIDERS_REQUIRING_API_KEY_ENV = frozenset(
+    {Provider.OPENAI, Provider.ANTHROPIC, Provider.GEMINI, Provider.GROQ, Provider.OPENROUTER}
+)
+
+# LiteLLM routes by the provider_model prefix while the gateway picks the credential by the
+# configured provider; requiring them to agree keeps each key with its own vendor (FR-006.4).
+PROVIDER_MODEL_PREFIXES: dict[Provider, str] = {
+    Provider.OPENAI: "openai",
+    Provider.ANTHROPIC: "anthropic",
+    Provider.GEMINI: "gemini",
+    Provider.GROQ: "groq",
+    Provider.OPENROUTER: "openrouter",
+    Provider.VLLM: "hosted_vllm",
+    Provider.MOCK: "mock",
+}
 
 _SECRET_PREFIXES = (
     re.compile(r"(?<![A-Za-z0-9])sk-(?:ant-)?[A-Za-z0-9_\-]{8,}"),
@@ -123,7 +138,15 @@ class ModelConfig(_Strict):
     timeout_s: float | None = Field(default=None, gt=0)
     api_key_env: str | None = Field(default=None, pattern=ENV_NAME_REGEX)
     api_base: HttpUrl | None = None
+    billing: BillingTier | None = None
     mock: MockConfig | None = None
+
+    @property
+    def resolved_billing(self) -> BillingTier:
+        """data-model.md §3.2 `ModelConfig.billing`: omitted means `paid`, or `free` for mock."""
+        if self.billing is not None:
+            return self.billing
+        return BillingTier.FREE if self.provider is Provider.MOCK else BillingTier.PAID
 
     @model_validator(mode="after")
     def _cross_field_rules(self) -> ModelConfig:
@@ -140,6 +163,21 @@ class ModelConfig(_Strict):
                 raise ValueError("api_base must not contain a query string")
         if self.mock is not None and self.provider is not Provider.MOCK:
             raise ValueError("a mock block is only allowed when provider is 'mock'")
+        if self.provider is Provider.MOCK and self.billing is BillingTier.PAID:
+            raise ValueError("billing 'paid' is not allowed for provider 'mock'")
+        if (
+            self.resolved_billing is BillingTier.FREE
+            and self.provider is not Provider.MOCK
+            and (self.pricing.input_per_mtok != 0 or self.pricing.output_per_mtok != 0)
+        ):
+            raise ValueError("billing 'free' requires zero input and output prices")
+        expected = PROVIDER_MODEL_PREFIXES[self.provider]
+        prefix, separator, identifier = self.provider_model.partition("/")
+        if prefix != expected or not separator or not identifier:
+            raise ValueError(
+                f"provider_model must start with the '{expected}/' prefix for provider"
+                f" '{self.provider.value}', followed by a model identifier"
+            )
         return self
 
 
@@ -148,6 +186,7 @@ class ModelsFile(_Strict):
 
     version: Literal[1]
     policies: list[Annotated[str, Field(min_length=1)]]
+    free_only_policies: list[Annotated[str, Field(min_length=1)]] = Field(default_factory=list)
     providers: dict[Provider, ProviderConfig] = Field(default_factory=dict)
     models: list[ModelConfig]
 
@@ -190,6 +229,19 @@ class ModelsFile(_Strict):
             ):
                 raise ValueError(
                     f"{where}: api_key_env is required because provider 'vllm' requires credentials"
+                )
+        free_only = set(self.free_only_policies)
+        undeclared_free_only = sorted(free_only - declared)
+        if undeclared_free_only:
+            raise ValueError(
+                "free_only_policies has undeclared policies: " + ", ".join(undeclared_free_only)
+            )
+        for index, entry in enumerate(self.models):
+            on_free_only = sorted(set(entry.allowed_policies) & free_only)
+            if entry.resolved_billing is BillingTier.PAID and on_free_only:
+                raise ValueError(
+                    f"models[{index}] (id '{entry.id}'): a paid model can't allow free-only"
+                    f" policies: {', '.join(on_free_only)}"
                 )
         return self
 

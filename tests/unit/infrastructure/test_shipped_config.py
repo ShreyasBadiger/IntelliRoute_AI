@@ -9,7 +9,13 @@ from pathlib import Path
 import pytest
 import yaml
 
+from intelliroute.domain.types import Provider
 from intelliroute.infrastructure.config.loader import ConfigurationError, load_configuration
+from intelliroute.infrastructure.config.schemas import (
+    PROVIDER_MODEL_PREFIXES,
+    ModelsFile,
+    validate_document,
+)
 from intelliroute.infrastructure.config.settings import Settings
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -68,6 +74,64 @@ def test_real_provider_configuration_requires_openai_credentials() -> None:
     )
     with pytest.raises(ConfigurationError, match="provider 'openai' requires credentials"):
         load_configuration(settings)
+
+
+# --- Free-tier registry (T085; contracts/configuration.md §1a; spec FR-010.5) -------------------
+
+FREE_TIER_KEYS = ("GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY")
+
+
+def free_tier_settings() -> Settings:
+    return Settings(  # type: ignore[call-arg]
+        _env_file=None,
+        models_file=CONFIG / "models.free.yaml",
+        routing_file=CONFIG / "routing.yaml",
+        clients_file=CONFIG / "clients.example.yaml",
+    )
+
+
+def test_free_tier_registry_loads_without_keys() -> None:
+    loaded = load_configuration(free_tier_settings())
+    available = [m.model_id for m in loaded.registry.models if m.available]
+    assert available == ["mock-general"]
+    missing = {
+        m.model_id: m.availability_reason.value for m in loaded.registry.models if not m.available
+    }
+    assert missing == {
+        "gemini-flash-free": "credentials_missing",
+        "groq-llama-fast": "credentials_missing",
+        "openrouter-llama-free": "credentials_missing",
+    }
+
+
+def test_free_tier_registry_is_fully_available_with_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in FREE_TIER_KEYS:
+        monkeypatch.setenv(name, "dummy-test-value")
+    loaded = load_configuration(free_tier_settings())
+    assert loaded.registry.available_count() == len(loaded.registry.models) == 4
+    providers = {m.provider.value for m in loaded.registry.models}
+    assert providers == {"gemini", "groq", "openrouter", "mock"}
+
+
+def test_free_tier_registry_contains_only_free_models() -> None:
+    loaded = load_configuration(free_tier_settings())
+    assert all(m.billing.value == "free" for m in loaded.registry.models)
+    for policy in loaded.registry.policies:
+        reachable = loaded.registry.authorized_for({policy})
+        assert all(m.billing.value == "free" for m in reachable)
+    raw = yaml.safe_load((CONFIG / "models.free.yaml").read_text(encoding="utf-8"))
+    assert raw["free_only_policies"] == raw["policies"] == ["general"]
+
+
+@pytest.mark.parametrize("models_file", ["models.yaml", "models.mock.yaml", "models.free.yaml"])
+def test_every_shipped_provider_model_has_its_provider_prefix(models_file: str) -> None:
+    raw = yaml.safe_load((CONFIG / models_file).read_text(encoding="utf-8"))
+    validate_document(ModelsFile, raw, models_file)
+    for entry in raw["models"]:
+        expected = PROVIDER_MODEL_PREFIXES[Provider(entry["provider"])]
+        assert entry["provider_model"].split("/", 1)[0] == expected
 
 
 def test_no_shipped_file_contains_a_usable_key() -> None:

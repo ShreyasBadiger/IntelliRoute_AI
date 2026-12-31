@@ -28,7 +28,13 @@ from intelliroute.infrastructure.config.settings import Settings
 from intelliroute.infrastructure.logging import JsonFormatter
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-PROVIDER_CREDENTIAL_VARS = ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY")
+PROVIDER_CREDENTIAL_VARS = (
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "GROQ_API_KEY",
+    "OPENROUTER_API_KEY",
+)
 SETTINGS_PREFIX = "INTELLIROUTE_"
 
 # TEST-ONLY API keys (spec FR-002.5; T019). Random strings of at least 22 characters whose SHA-256
@@ -41,6 +47,7 @@ TEST_API_KEYS: dict[str, str] = {
     "client-text-only": "irtest_9b91ud1esyemPgiCLP8lGA6lQ01CzlbS",
     "client-disabled": "irtest_kZMTbAaqLlZInAQZAKELosl330CHpB3R",
     "client-unassigned": "irtest_tBUpND92cofVHjnaPhNLOtMm2wqvOnHY",
+    "client-free-dev": "irtest_qF3nb__6nUlPB-8CusnzKVVPJzlgqTza",
 }
 
 

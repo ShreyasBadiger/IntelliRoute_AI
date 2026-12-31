@@ -18,6 +18,7 @@ PUBLIC_ADDRESS = ("8.8.8.8", 53)
 # environment fixture must remove them before each test body starts.
 os.environ["INTELLIROUTE_GUARD_PROBE"] = "probe"
 os.environ["OPENAI_API_KEY"] = "dummy-value-not-a-real-key"
+os.environ["GROQ_API_KEY"] = "dummy-value-not-a-real-key"
 
 
 def test_connect_to_public_ip_is_blocked() -> None:
@@ -86,4 +87,6 @@ def test_credentials_and_settings_are_removed_from_environment() -> None:
     assert "OPENAI_API_KEY" not in os.environ
     assert "ANTHROPIC_API_KEY" not in os.environ
     assert "GEMINI_API_KEY" not in os.environ
+    assert "GROQ_API_KEY" not in os.environ
+    assert "OPENROUTER_API_KEY" not in os.environ
     assert not [name for name in os.environ if name.upper().startswith("INTELLIROUTE_")]

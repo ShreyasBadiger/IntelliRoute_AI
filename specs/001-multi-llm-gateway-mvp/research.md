@@ -598,7 +598,8 @@ alternatives that were rejected.
     - **Compatibility**: all 44 existing entries in `config/models.yaml`, `config/models.mock.yaml`,
       and `tests/fixtures/models.test.yaml` already comply, so no existing configuration changes.
   - **No paid fallback**: each model carries `billing: free | paid` (default `paid`; `mock` is
-    always `free`; a `free` model has zero prices). `free_only_policies` names the policies that
+    always `free` and may carry synthetic prices for cost-ranking tests; a non-mock `free` model
+    has zero prices). `free_only_policies` names the policies that
     only free models may allow, and startup rejects any paid model that allows one. Because
     authorization is checked before every other eligibility step and the selected model is never
     replaced, a client limited to free-only policies can't reach a paid model by any path. Paid
