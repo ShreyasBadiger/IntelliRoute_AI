@@ -290,8 +290,16 @@ Key rotation (two active keys for one client) is out of MVP scope.
 | `INTELLIROUTE_MAX_IMAGES` | Maximum image parts per request; more get 400 (`0` disables images) | `0` |
 | `INTELLIROUTE_LOG_QUEUE_CAPACITY` | Capacity of the bounded logging queue; when full, records are dropped (never blocking requests) and counted in `log_records_dropped` events | `10000` |
 | `INTELLIROUTE_LOG_LEVEL` | Log level | `INFO` |
-| `INTELLIROUTE_HOST`, `INTELLIROUTE_PORT` | Bind address | `0.0.0.0`, `8000` |
+| `INTELLIROUTE_HOST`, `INTELLIROUTE_PORT` | Bind address, used by the `python -m intelliroute` entry point (spec NFR-013) | `0.0.0.0`, `8000` |
+| `INTELLIROUTE_DOCS_ENABLED` | Serve the informational `/docs`, `/redoc`, `/openapi.json` pages (unauthenticated). Set `false` in production; `contracts/openapi.yaml` stays authoritative (spec FR-001.7) | `true` |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, … | Provider credentials, named by each model's `api_key_env` | unset |
 
 `.env` is supported for local development only and is git-ignored. `.env.example` is committed with
 empty values.
+
+**Starting the gateway** (spec NFR-013, FR-007.5): `python -m intelliroute` (for example
+`uv run python -m intelliroute`) reads these settings and starts Uvicorn on the configured host
+and port, with one worker, Uvicorn's access log disabled, and Uvicorn's own loggers routed into
+the gateway's asynchronous JSON logging. The container uses the same entry point. Running
+`uvicorn intelliroute.main:app` directly (for example with `--reload`) also works but must add
+`--no-access-log`.

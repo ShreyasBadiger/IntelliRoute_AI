@@ -17,6 +17,10 @@ every scenario runs against `provider: mock` models.
 uv sync                     # creates .venv from pyproject.toml + uv.lock (incl. dev group)
 ```
 
+This repository's own development environment is `proj_venv` rather than `.venv`. To use it,
+run `$env:UV_PROJECT_ENVIRONMENT = "proj_venv"` in each new shell before any `uv` command. Both
+directory names are git-ignored.
+
 ## 2. Configure for local mock-only use
 
 ```powershell
@@ -43,22 +47,28 @@ uv run mypy src
 uv run mypy scripts/live_smoke.py   # only after T087 has created the script; same strict settings; type-checked, never run here
 uv run pytest                       # unit + integration + contract + eval; no network, no credentials
 uv run pytest tests/eval -s         # SC-004/SC-005: prints confusion matrix, accuracy, per-class recall
-uv run pytest -m perf -s            # optional SC-009 benchmark (R20); gate only on reference hardware
+uv run pytest -m perf -s            # SC-009 benchmark (tests/perf/test_bench_overhead.py, R20): diagnostic here;
+                                    # the p95 gate applies only with IR_BENCH_REFERENCE=1 on reference hardware
 ```
 
 **Expected**: everything passes with no provider credentials set. The autouse network guard fails
 any test that tries to reach a non-loopback address (SC-010). The OpenAI SDK compatibility test
-runs in-process (SC-001a).
+runs in-process (SC-001a). Until the evaluation dataset is human-labeled (T036 part (b)), the
+SC-004 accuracy test is **skipped**; a skip is not a pass, and SC-004 is accepted only on an
+executed holdout run (spec SC-004).
 
 ## 4. Run the gateway
 
 ```powershell
-uv run uvicorn intelliroute.main:app --port 8000
+uv run python -m intelliroute
 ```
 
-**Expected**: the startup log is JSON lines. It includes one `config_loaded` event with model,
-policy, and client counts, and one `model_unavailable` event for each model whose credentials are
-missing (model id and reason only).
+**Expected**: the startup log is JSON lines, including Uvicorn's own startup messages. It
+includes one `config_loaded` event with model, policy, and client counts, and one
+`model_unavailable` event for each model whose credentials are missing (model id and reason
+only). There are **no** plain-text access-log lines; request-scoped information appears only in
+the gateway's JSON events. (For auto-reload while developing,
+`uv run uvicorn intelliroute.main:app --reload --no-access-log` also works.)
 
 ## 5. Manual smoke scenarios
 
@@ -84,9 +94,11 @@ Set the variables once, using the key you generated in step 2:
 | S15 | Required credential missing | restart with `config/models.yaml` (OpenAI declared `required`) and `OPENAI_API_KEY` unset | startup fails, naming provider `openai`, the model, and `OPENAI_API_KEY`; no value is printed |
 | S16 | Unsupported capability | Generate a second local key and add it to `config/clients.local.yaml` with `policies: [text-only]`; the only model for that policy is `mock-text`, which has no `vision`. Restart with `INTELLIROUTE_MAX_IMAGES=1`, then, using the second key, add an `image_url` part to S3's request. | 422 `unsupported_capability` naming `vision` (no authorized model supports it). With the first key (created from the `clients.example.yaml` template with `policies: [general]`; `mock-general` declares `vision` and allows `general`, T024), the same request is routed and returns 200 |
 | S16b | Malformed JSON | POST the body `{"model":"auto",` (a) without a key, (b) with an invalid key, (c) with your key | (a) and (b): 401 `authentication_error`; (c): 400 `invalid_request` with `param: null`, plus one `routing_decision` event |
-| S17 | Oversized body | POST a body larger than 1 MB (for example a 1.1 MB user message) | 413 `payload_too_large`; `X-IntelliRoute-Request-Id` present; a `request_rejected` log event, no `routing_decision` event |
+| S17 | Oversized body | POST a body larger than 1 MB (for example a 1.1 MB user message); PowerShell and curl send an honest `Content-Length` | 413 `payload_too_large`; `X-IntelliRoute-Request-Id` present; a `request_rejected` log event without `client_id`, no `routing_decision` event (a body streamed without `Content-Length` after authentication would instead produce one minimal `invalid_request` record; covered by the automated tests) |
 | S18 | Too many messages | POST 257 messages | 400 `invalid_request`, `param = messages` |
 | S19 | Image with default limit | with the default `INTELLIROUTE_MAX_IMAGES=0`, add one `image_url` part | 400 `invalid_request`, `param` pointing to the image part |
+| S20 | Unknown path and wrong method | `iwr $u/v1/nope`; `iwr $u/v1/chat/completions -Method Get -Headers $h` | 404 and 405 (with `Allow: POST`), both in the error envelope with `code: invalid_request` and the request id; no `routing_decision` event |
+| S21 | Docs exposure | `iwr $u/docs`, then restart with `INTELLIROUTE_DOCS_ENABLED=false` and repeat | 200 the first time; 404 envelope after the restart |
 
 For every request with a valid key, check that the log contains exactly one `routing_decision`
 event with the FR-007.1 fields, including `client_id` and `overhead_ms`. Check that it contains no
@@ -100,11 +112,17 @@ body.
 docker build -t intelliroute:dev .
 docker run --rm -p 8000:8000 -v ${PWD}\config:/app/config:ro `
   -e INTELLIROUTE_MODELS_FILE=config/models.mock.yaml `
-  -e INTELLIROUTE_CLIENTS_FILE=config/clients.local.yaml intelliroute:dev
+  -e INTELLIROUTE_CLIENTS_FILE=config/clients.local.yaml `
+  -e INTELLIROUTE_DOCS_ENABLED=false intelliroute:dev
+docker build --target test -t intelliroute:test .   # Python 3.11 compatibility (spec NFR-001)
+docker run --rm intelliroute:test                    # runs the full suite under Python 3.11, offline
 ```
 
-**Expected**: repeat S1 and S3; the results match running locally. No database, cache, or tracing
-service is needed.
+**Expected**: repeat S1 and S3; the results match running locally. The container runs as a
+non-root user, starts with `python -m intelliroute`, and reports healthy through its
+`HEALTHCHECK` on `/health`. No database, cache, or tracing service is needed. The `test` image
+passes the suite with the same result as locally (only the SC-004 accuracy test may skip, until
+labeling is done).
 
 ## 7. Using a real provider (optional, manual)
 

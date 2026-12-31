@@ -129,7 +129,8 @@ Decisions approved by the project owner after the third `/speckit-analyze`:
 - Q: In what order are size, authentication, and JSON parsing checked? → A: Body-size limit
   (413), then authentication (401), then JSON parsing and schema validation (400). A missing or
   invalid key with malformed JSON gets 401. A valid key with malformed JSON gets 400 and a
-  routing record (FR-002.2, FR-009.2).
+  routing record (FR-002.2, FR-009.2). (Refined in the Phase 7 session: a body streamed without
+  an honest `Content-Length` is counted while it is read, after authentication.)
 - Q: Where is the "no usable example credential" rule applied? → A: To shipped configuration and
   user-facing documentation (`config/`, `docs/`, `README.md`, `quickstart.md`). Isolated
   test-only keys are allowed in `tests/conftest.py` and `tests/fixtures/clients.test.yaml`
@@ -196,6 +197,48 @@ Owner-approved answers to the Phase 6 readiness analysis (findings H1, M1, L3, L
   response id when it supplies a non-empty one, otherwise `chatcmpl-` followed by the 26
   characters of the request id after its `req_` prefix. `created` is the gateway's wall-clock
   time, in Unix seconds, when the response is assembled (FR-008.1).
+
+### Session 2026-12-31 (Phase 7 readiness decisions)
+
+Owner-approved answers to the Phase 7 readiness analysis (findings C1, C2, M1, M2, H3, H4, M5,
+L1, L2).
+
+- Q: Does an authenticated request whose body is rejected with 413 get a routing record? → A: Yes
+  (C1, option A). A body with an honest oversized `Content-Length` is still rejected before
+  authentication, with no record. A body without one is counted as it is read; when it passes
+  the limit after authentication succeeded, the middleware emits exactly one minimal routing
+  record with status `invalid_request`. Authentication still runs before the body is read, the
+  body is still never read past the limit, and nothing is buffered before authentication
+  (FR-001.8, FR-007.1).
+- Q: How does the server's own logging stay structured and non-blocking? → A: Uvicorn's access
+  log is disabled, and Uvicorn's own loggers are routed into the gateway's asynchronous JSON
+  pipeline. Request-scoped events come only from the gateway, with `request_id` and, after
+  authentication, `client_id` (C2; FR-007.5).
+- Q: How is the gateway started? → A: With `python -m intelliroute` (M1, option A), which reads
+  `Settings` (including `INTELLIROUTE_HOST` and `INTELLIROUTE_PORT`) and starts Uvicorn with
+  access logging disabled. The same command is used in development and in the container
+  (NFR-013).
+- Q: What do unknown paths and unsupported HTTP methods return? → A: The gateway error envelope
+  with the framework's status kept: 404 or 405, `code` `invalid_request`, `type`
+  `invalid_request_error`, `param` null, and the `request_id` (M2; FR-009.2).
+- Q: What counts as SC-004 acceptance evidence? → A: An executed holdout measurement on the
+  human-labeled, frozen dataset that meets both thresholds. A skipped accuracy test is not a
+  pass. If it fails, tuning uses only the development half, the failure is recorded, and the
+  holdout is measured again only in a new evaluation cycle approved by the product owner (H3).
+- Q: How is the SC-009 benchmark run and judged? → A: The gateway runs in its own Uvicorn
+  subprocess with mock models only; the load generator runs separately; every routing record is
+  captured from the JSON log and counted, and dropped log records fail the run. The p95 gate
+  applies only on the reference hardware; elsewhere results are diagnostic (H4).
+- Q: How is Python 3.11 support verified when developers use newer Pythons? → A: By running the
+  full automated suite once under Python 3.11 in an isolated container or CI environment, never
+  by changing the developer's environment (M5; NFR-001).
+- Q: Should the generated API documentation pages be served in production? → A: They are served
+  by default and switched off with `INTELLIROUTE_DOCS_ENABLED=false`, which production
+  deployments should set. `contracts/openapi.yaml` stays the authoritative contract; the
+  generated pages are informational (L1, option B; FR-001.7).
+- Q: Does each `GET /v1/models` entry include OpenAI's `created` field? → A: Yes: the gateway's
+  startup time in Unix seconds, the same for every model and stable until restart (L2, option B;
+  FR-001.5).
 
 ## User Scenarios & Testing *(mandatory)*
 
@@ -512,9 +555,15 @@ confirm that each produces exactly one structured routing record with all requir
   the client unchanged. Image routing applies only when an administrator raises the image limit
   above its default of 0 (FR-001.8); with the default, any image part is rejected with HTTP 400
   before routing.
-- **Request body over the size limit (default 1 MB)**: HTTP 413 `payload_too_large`. The check
-  happens before the body is parsed and before authentication, so no routing record is produced;
-  the rejection is logged without any client identity or body content.
+- **Request body over the size limit (default 1 MB)**: HTTP 413 `payload_too_large`, and the body
+  is never read past the limit. When the declared `Content-Length` is over the limit, the
+  rejection happens before authentication: no routing record, and the `request_rejected` log
+  event has no client identity. A body sent without an honest `Content-Length` is counted as it
+  is read, which happens after authentication: an authenticated request then gets exactly one
+  minimal routing record with status `invalid_request`, and its `request_rejected` event carries
+  the client identifier. Body content is never logged.
+- **Unknown path or unsupported HTTP method**: HTTP 404 or 405 in the gateway error envelope
+  (FR-009.2), with no authentication and no routing record.
 - **More messages than the limit (default 256)**: HTTP 400 `invalid_request`, `param` = `messages`.
 - **Provider asks the gateway to wait (`Retry-After`) longer than the time left before the
   deadline**: no retry; the provider error is returned at once (FR-009.4).
@@ -545,7 +594,8 @@ confirm that each produces exactly one structured routing record with all requir
   provider, capabilities, context window, prices, billing tier (FR-010.5), availability, and
   routing priorities. It MUST NOT return or count restricted models, and MUST NOT return
   credential references, provider endpoints, or provider model strings. A caller authorized for
-  no model gets an empty list.
+  no model gets an empty list. Each entry includes OpenAI's `created` field, set to the gateway's
+  startup time in Unix seconds (the same for every model, stable until restart).
 - **FR-001.6**: The supported request parameter set is: `model`, `messages`, `temperature`,
   `top_p`, `max_tokens`, `max_completion_tokens`, `stop`, `n` (only the value 1), `seed`,
   `user`, `presence_penalty`, `frequency_penalty`, `response_format`, `tools`, `tool_choice`, and
@@ -560,13 +610,16 @@ confirm that each produces exactly one structured routing record with all requir
   [contracts/openapi.yaml](./contracts/openapi.yaml), which is the authoritative compatibility
   contract. OpenAI's public API reference as of 2026-12-31 is the baseline. Compatibility is
   demonstrated by using an unmodified release of the official OpenAI Python SDK as a client
-  (pinned in the lockfile). Other OpenAI endpoints are out of scope.
+  (pinned in the lockfile). Other OpenAI endpoints are out of scope. The framework-generated
+  documentation (`/docs`, `/redoc`, `/openapi.json`) is informational, may differ from the
+  contract, and is served only when `INTELLIROUTE_DOCS_ENABLED` is true (the default);
+  production deployments SHOULD set it to false.
 - **FR-001.8**: Request-size limits. Each limit MUST be configurable through environment-based
   settings, with these defaults:
 
   | Limit | Default | When exceeded |
   |-------|---------|---------------|
-  | HTTP request body | 1 MB (1,048,576 bytes) | HTTP 413 `payload_too_large`. Checked before the body is parsed and before authentication; no more than the limit is read. |
+  | HTTP request body | 1 MB (1,048,576 bytes) | HTTP 413 `payload_too_large`. Checked before the body is parsed, and no more than the limit is ever read. An oversized declared `Content-Length` is rejected before authentication; a body without one is counted while it is read, after authentication, and an authenticated request rejected this way gets one minimal routing record (FR-007.1). |
   | Messages per request | 256 | HTTP 400 `invalid_request`, `param` = `messages` |
   | Image attachments (`image_url` parts) per request | 0 | HTTP 400 `invalid_request`, `param` = the first offending content part |
 
@@ -581,14 +634,17 @@ confirm that each produces exactly one structured routing record with all requir
 **FR-002 — API Authentication**
 
 - **FR-002.1**: System MUST require an API key on every request to every endpoint except the
-  health endpoint, supplied as a bearer credential: an `Authorization` header whose value is the
+  health endpoint and, when enabled, the informational documentation pages (FR-001.7), supplied
+  as a bearer credential: an `Authorization` header whose value is the
   scheme `Bearer` (any letter case), exactly one space, and a non-empty key containing no
-  whitespace. Any other form is treated as a missing key.
+  whitespace. Any other form is treated as a missing key. A request that matches no endpoint gets
+  404 or 405 (FR-009.2) without authentication.
 - **FR-002.2**: System MUST reject requests with a missing, unknown, or disabled key with an
   authentication error before classification, routing, or any provider call. All three cases MUST
   return an identical response body, apart from the request identifier, so a caller can't tell
   whether a key exists. (The only check that runs earlier is the request-body size limit,
-  FR-001.8: an oversized body gets HTTP 413 whatever its credentials. The JSON body is parsed and
+  FR-001.8: a body whose declared length is over the limit gets HTTP 413 whatever its
+  credentials. The JSON body is parsed and
   validated only **after** authentication, so a missing or invalid key gets 401 even when the
   body is malformed.)
 - **FR-002.3**: Each API key MUST be associated with a client identifier and a set of granted
@@ -810,6 +866,10 @@ confirm that each produces exactly one structured routing record with all requir
   - execution status (`success`, `invalid_request`, `model_not_found`, `unsupported_capability`,
     `no_eligible_model`, `no_available_models`, `provider_timeout`, `provider_error`,
     `internal_error`).
+
+  "Every authenticated request" includes one rejected with 413 after authentication (a body
+  without an honest `Content-Length`, FR-001.8): it gets a minimal record with status
+  `invalid_request` and the fields not yet known left out.
 - **FR-007.2**: Routing metadata MUST be emitted as a structured log record.
 - **FR-007.3**: System MUST return routing metadata to the client in two ways:
   - **Headers** on every response that passed authentication, successful or failed:
@@ -852,7 +912,12 @@ confirm that each produces exactly one structured routing record with all requir
       - `overhead_ms` = `latency_ms` − `provider_latency_ms`.
 
       The final write of the routing record itself is not included in these measurements;
-    - provider execution status for each request.
+    - provider execution status for each request;
+    - **server logging configuration**, the same in development and production: the application
+      server's own per-request access log is disabled, and the server's own log output goes only
+      through the gateway's asynchronous JSON pipeline (concrete settings: NFR-013, research
+      R14). No component writes request-scoped log entries synchronously or outside that
+      pipeline.
   - **Who does what**: the application layer may assemble the routing record. The middleware
     finalizes its latency fields and emits it exactly once.
   - **Operator-only**: the operator log record MAY include the count of policy-restricted models.
@@ -905,9 +970,13 @@ confirm that each produces exactly one structured routing record with all requir
   | Final provider attempt timed out | 504 | `provider_timeout` |
   | Provider failure or malformed provider response | 502 | `provider_error` |
   | Unexpected internal failure | 500 | `internal_error` |
+  | Unknown path (no route matches; not an authentication or model check) | 404 | `invalid_request` |
+  | Known path, unsupported HTTP method (the `Allow` header is kept) | 405 | `invalid_request` |
 
   The `type` field equals the code, except `authentication_error` (401) and
-  `invalid_request_error` (400 and 413), which keep OpenAI's type names. A provider rate limit
+  `invalid_request_error` (400, 404/405 `invalid_request`, and 413), which keep OpenAI's type
+  names. The unknown-path and unsupported-method responses carry `param: null`, never echo the
+  path, and produce no routing record (no authentication ran). A provider rate limit
   that persists after retries is reported as 502 `provider_error`, not 429; incoming rate limiting
   is out of scope.
 - **FR-009.3**: Invalid model configuration MUST be detected at startup and MUST stop the gateway
@@ -997,7 +1066,9 @@ confirm that each produces exactly one structured routing record with all requir
 These platform constraints are set by the stakeholders and by the project constitution. They are
 listed here for traceability and refined in the implementation plan.
 
-- **NFR-001**: The application MUST run on Python 3.11 or later.
+- **NFR-001**: The application MUST run on Python 3.11 or later. Support for 3.11, the minimum,
+  is verified by running the full automated suite under Python 3.11 in an isolated container or
+  CI environment; developers' own environments are not changed for this.
 - **NFR-002**: The API layer MUST use FastAPI.
 - **NFR-003**: Request and response validation MUST use Pydantic models.
 - **NFR-004**: Request handling MUST be asynchronous end to end on the request path.
@@ -1027,7 +1098,10 @@ listed here for traceability and refined in the implementation plan.
   request path.
 - **NFR-012**: Python dependencies MUST be managed with `uv`, with a committed lockfile.
 - **NFR-013**: The MVP MUST be deployable as a single application process or container. No
-  external database, cache, or tracing service is required to run it.
+  external database, cache, or tracing service is required to run it. The supported start
+  command, in development and in the container, is `python -m intelliroute`: it reads
+  `Settings` (including the bind host and port) and starts Uvicorn with access logging disabled
+  (FR-007.5).
 - **NFR-014**: The MVP MUST be ready for later integration of persistent storage (PostgreSQL),
   caching (Redis), tracing (Langfuse), and orchestration (Kubernetes) without changing routing
   logic. None of these is implemented in the MVP. Readiness is verified by four automated checks:
@@ -1101,6 +1175,14 @@ listed here for traceability and refined in the implementation plan.
     default routing configuration.
   - **Pass**: overall accuracy ≥ 90% (at least 36 of 40), and recall ≥ 80% for each
     classification (at least 8 of 10).
+  - **Acceptance evidence**: an executed holdout measurement on the human-labeled, frozen dataset
+    (T036 part (b)), recorded with the dataset version, holdout hash, accuracy, per-class recall,
+    and agreement rate. A skipped or unlabeled run is **not** a pass, so final acceptance waits
+    for the labeling.
+  - **If it fails**: record the failing result. Tune thresholds and keywords against the
+    development half only; never tune against holdout results. The holdout may be measured again
+    only in a new evaluation cycle approved by the product owner, and each cycle's result is
+    recorded.
 - **SC-005**: Across all 80 evaluation-dataset requests, routed for at least 3 caller policy
   profiles against the reference test registry, 0 requests are routed to a model that is
   unavailable, lacks a required capability, has too small a context window, or is not authorized
@@ -1124,17 +1206,25 @@ listed here for traceability and refined in the implementation plan.
     The final write of the routing record itself is excluded. End-to-end client latency is
     reported for information only.
   - **Setup**:
-    - one gateway process with one worker, logging at INFO;
+    - one gateway process with one worker, logging at INFO, started as its own process with the
+      supported start command (NFR-013); the load generator runs separately, so its CPU time
+      never counts as gateway overhead;
     - a reference registry of 20 mock models across 4 usage policies, using `echo` behavior with
-      0 ms latency;
+      0 ms latency, with a matching benchmark clients file; no real provider and no credentials;
     - the default routing configuration;
     - request mix: an equal share of each classification, taken from the evaluation dataset.
+      Entries with images are sent as `image_url` content parts, with the image limit raised to
+      cover them, so no request fails because of the default limit of 0.
   - **Load**: 50 concurrent closed-loop clients over loopback HTTP; 500 warm-up requests
-    discarded, then 10,000 measured requests. The run is repeated 3 times.
+    discarded, then 10,000 measured requests. The run is repeated 3 times, each against a fresh
+    gateway process.
+  - **Record integrity**: every request is authenticated, and every routing record is captured
+    from the gateway's JSON log. A run is invalid, and fails, if the captured record count differs
+    from the number of requests sent or any `log_records_dropped` event appears.
   - **Reference hardware**: 4 vCPU x86-64, 8 GB RAM, Linux, Python 3.11, no other significant
-    load. Results on other hardware are informational.
-  - **Pass**: in the median run, p95 overhead ≤ 50 ms with 0 failed requests. p50 and p99 are
-    also reported.
+    load. Results on other hardware are diagnostic only: reported, never gated.
+  - **Pass**: on the reference hardware, in the median run, p95 overhead ≤ 50 ms with 0 failed
+    requests. p50 and p99 are also reported.
   - **Concurrency expectation**: this benchmark's load (50 concurrent closed-loop clients on one
     worker, with 0 failed requests) is the MVP's only concurrency target. No other concurrency
     or throughput target applies to the MVP. Correct behavior under concurrency is otherwise

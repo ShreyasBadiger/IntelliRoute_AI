@@ -442,6 +442,25 @@ alternatives that were rejected.
     per authenticated request (R20, spec FR-007.5).
   - The client `user` value and message content are never passed to any logger (R22).
   - No dependency on `structlog`.
+  - **Server logging and entry point** (owner-approved 2026-12-31, Phase 7 readiness findings C2
+    and M1, option A): Uvicorn's default logging configuration gives `uvicorn` and
+    `uvicorn.access` their own console handlers with `propagate: False`. Its access log would then
+    write one plain-text line per request, synchronously on the event loop, without a request id.
+    That breaks NFR-011 and constitution Principles IV and V. So:
+    - the supported start command, in development and production, is `python -m intelliroute`
+      (`src/intelliroute/__main__.py`). It reads `Settings` and calls `uvicorn.run(
+      "intelliroute.main:app", host=settings.host, port=settings.port, workers=1,
+      access_log=False, log_config=None)`, so Uvicorn installs no handlers of its own;
+    - `configure_logging` also clears the handlers of the `uvicorn` and `uvicorn.error` loggers
+      and makes them propagate to the root queue handler, as `harden_litellm` does for LiteLLM's
+      loggers. Server lifecycle messages therefore become JSON lines written by the listener
+      thread. The access logger is left disabled;
+    - request-scoped information comes only from the gateway's own events (`routing_decision`,
+      `request_rejected`, `auth_rejected`, `request_failed`), which carry `request_id` and, after
+      authentication, `client_id`;
+    - running `uvicorn intelliroute.main:app` directly (for example with `--reload` while
+      developing) is still possible but needs `--no-access-log`. `python -m intelliroute` is
+      the documented command.
 - **Rationale**: Meets NFR-011 with zero new dependencies (Principle VII). The routing record is a
   plain dictionary that round-trips through JSON, so it can later feed a Langfuse trace or
   Prometheus counters without changing the routing code (NFR-014).
@@ -460,6 +479,23 @@ alternatives that were rejected.
     extension with provider, capabilities, context window, prices, billing tier (Amendment A1),
     availability, and priorities. It never includes credential references (`api_key_env`,
     `api_base`). A caller whose policies match no model gets an empty list (spec FR-010.7).
+    Each entry also has OpenAI's `created`: the gateway's startup time (Unix seconds), the same
+    for every model and stable until restart. Some OpenAI-compatible clients require it, and a
+    single startup timestamp is deterministic within a run and needs no new configuration
+    (owner-approved 2026-12-31, Phase 7 readiness finding L2, option B).
+  - **Generated documentation** (owner-approved 2026-12-31, Phase 7 readiness finding L1,
+    option B): FastAPI's `/docs`, `/redoc`, and `/openapi.json` are informational. The
+    authoritative contract is `contracts/openapi.yaml`; the generated document can differ (for
+    example, it doesn't list the error responses or the bearer scheme). They are served,
+    unauthenticated, when `INTELLIROUTE_DOCS_ENABLED` is true (the default). Production
+    deployments set it to false, and the paths then return 404 like any unknown path.
+  - **Unknown paths and methods** (owner-approved 2026-12-31, Phase 7 readiness finding M2): the
+    framework's own 404 and 405 responses are rewritten into the gateway envelope, keeping the
+    status (and the `Allow` header on 405): `code` `invalid_request`, `type`
+    `invalid_request_error`, `param` null, a fixed message that doesn't echo the path, and the
+    request id. This is done by an exception handler for Starlette's `HTTPException`, which runs
+    inside the request middleware, so the request id header is still added. No authentication
+    runs and no routing record is produced.
 - **Rationale**:
   - The planning input asks for a registry inspection endpoint with access control. Filtering by
     policy gives per-client visibility without adding a separate admin role.
@@ -489,6 +525,30 @@ alternatives that were rejected.
 
   The project uses `requires-python = ">=3.11"`. The Docker image is based on
   `python:3.11-slim` and installs with `uv sync --frozen --no-dev`.
+- **Local environment** (Phase 7 readiness finding L3): uv creates `.venv` by default. This
+  repository's developers keep the environment in `proj_venv` instead, by setting
+  `UV_PROJECT_ENVIRONMENT=proj_venv` in every shell before running `uv`. Both names are
+  git-ignored and excluded from the Docker build context. Either works; the README documents
+  both.
+- **Container packaging** (Phase 7 readiness finding M7): a multi-stage `Dockerfile`:
+  - **builder**: `python:3.11-slim` with the `uv` binary copied in. It runs `uv sync --frozen
+    --no-dev --no-editable` into `/app/.venv`, using the same Python 3.11, so the virtual
+    environment works unchanged in the runtime stage. `README.md` must be in the build context,
+    because `pyproject.toml` declares it as the package readme.
+  - **test** (optional target, M5): the same base plus the dev group (`uv sync --frozen`). It
+    runs `uv run pytest` under Python 3.11 with no credentials; this is how 3.11 compatibility
+    is verified (spec NFR-001). The network is used only while dependencies are installed; the
+    tests run offline under the usual guard.
+  - **runtime**: `python:3.11-slim`, copies only `/app/.venv`, runs as a non-root user, with
+    `ENTRYPOINT ["python", "-m", "intelliroute"]` (R14).
+  - **Configuration**: `config/` is mounted read-only at runtime (`-v ./config:/app/config:ro`),
+    and the image contains no client file.
+  - **Health check**: a `HEALTHCHECK` that requests `GET /health` using Python's standard
+    library (no `curl` in the slim image).
+- **Continuous integration** (Phase 7 readiness finding L6): the MVP doesn't require a CI
+  service. The quality gates are run by developers (T075, T082). A CI workflow is optional
+  follow-up work; if one is added, it must never run `scripts/live_smoke.py` or use provider
+  keys.
 - **Rationale**: This is the minimal set that meets the NFRs and the constitution's lint and
   type-check gate. HTTPX provides `ASGITransport` for in-process integration tests. Coverage
   tooling can be added later if CI needs it.
@@ -524,6 +584,17 @@ alternatives that were rejected.
     on the holdout split with the default `routing.yaml`. It prints a confusion matrix and asserts
     the pass thresholds from spec SC-004.
   - The agreement rate between the two labelers is computed and reported; it is not a gate.
+  - **Acceptance evidence and failure handling** (owner-approved 2026-12-31, Phase 7 readiness
+    finding H3):
+    - Final SC-004 acceptance requires an **executed** holdout run: the accuracy test must pass,
+      not skip. The evidence recorded with the release (T082) is the dataset version, holdout
+      SHA-256, overall accuracy, per-class recall, agreement rate, and evaluation-cycle number.
+      The test's skip while labels are missing is a "not yet measured" state, never a pass.
+    - If the holdout run fails, the result is recorded as cycle *n*, failed. Thresholds and
+      keywords may then be tuned using the development half only; holdout errors are never
+      inspected to choose changes. The holdout is measured again only after the product owner
+      approves a new evaluation cycle (*n* + 1), whose result is recorded the same way. The
+      product owner may instead approve a new dataset version with a freshly labeled holdout.
 - **Rationale**: The dev/holdout split stops thresholds being tuned to fit the test data. Using
   two labelers plus an arbiter makes the labels defensible. The classifier is deterministic, so a
   single run is reproducible.
@@ -575,17 +646,41 @@ alternatives that were rejected.
   - The body field `intelliroute.latency_ms` is built during response assembly, before `t1`, so
     it shows a slightly smaller provisional value. The routing record holds the authoritative
     value.
-- **Decision (benchmark)**:
-  - `tests/perf/bench_overhead.py` (pytest marker `perf`, excluded from the default run) starts
-    Uvicorn with one worker on loopback, using `tests/fixtures/models.bench.yaml` (20 mock `echo`
-    models with 0 ms latency, 4 policies).
-  - It drives 50 concurrent closed-loop `httpx.AsyncClient` tasks: 500 warm-up requests, then
-    10,000 measured requests, drawn round-robin from the eval dataset with an equal share per
-    classification.
-  - Overhead per request is the `overhead_ms` field of the captured `routing_decision` records.
-    Measuring inside the server excludes the load generator's own CPU time from the result.
-  - The benchmark runs 3 times and reports p50, p95, and p99, plus the hardware and Python
-    version. It asserts that the median run's p95 is ≤ 50 ms with 0 errors.
+- **Decision (benchmark)** (refined 2026-12-31, Phase 7 readiness findings H2 and H4):
+  - **File**: `tests/perf/test_bench_overhead.py` (pytest marker `perf`, excluded from the
+    default run; the `test_` prefix lets pytest collect it with `-m perf`).
+  - **Topology**: the gateway runs as its **own subprocess**, `python -m intelliroute` (one
+    Uvicorn worker, loopback, INFO logging, access log disabled), with
+    `tests/fixtures/models.bench.yaml` (20 mock `echo` models with 0 ms latency, 4 policies) and
+    `tests/fixtures/clients.bench.yaml` (one test-only key per policy; its policies are exactly
+    the bench registry's). The pytest process is the load generator, so its CPU time never lands
+    in the gateway's measurements. The subprocess inherits the test environment: provider keys
+    cleared and the LiteLLM offline flags set (R13). Only mock models exist, so no provider is
+    contacted.
+  - **Load**: 50 concurrent closed-loop `httpx.AsyncClient` tasks, each authenticated with a
+    bench key. Requests are drawn round-robin from the eval dataset with an equal share per
+    classification. The dataset's test-only `images` field is converted to `image_url` content
+    parts, and the subprocess runs with `INTELLIROUTE_MAX_IMAGES` set to the largest image count
+    in the dataset, so no request fails because of the default image limit. The bench registry
+    includes `vision`, `tool_calling`, `structured_output`, and `advanced_reasoning` models so
+    every entry can be routed.
+  - **Sample**: 500 warm-up requests, then 10,000 measured requests, per run; 3 runs, each
+    against a fresh subprocess. The measured phase starts only after all 500 warm-up records have
+    been captured, and the first 500 records of each run are discarded.
+  - **Record capture and integrity**: the subprocess writes JSON lines to stderr, which the
+    benchmark parses for `routing_decision` events. It sets `INTELLIROUTE_LOG_QUEUE_CAPACITY`
+    well above the request count. A run is **invalid and fails** if the number of captured
+    records differs from the number of requests sent (10,500), if any `log_records_dropped`
+    event appears, or if any request fails.
+  - **Measurement boundary**: overhead per request is the record's middleware-finalized
+    `overhead_ms` (request arrival to response prepared, minus the provider phase, excluding the
+    record write; spec SC-009). Client-side end-to-end latency is reported for information only.
+  - **Reporting and gate**: each run reports p50, p95, and p99 overhead, plus the CPU, OS,
+    Python version, and run count. The p95 ≤ 50 ms assertion on the median run is enforced only
+    when `IR_BENCH_REFERENCE=1` declares that the machine is the reference hardware (spec
+    SC-009). (The name avoids the `INTELLIROUTE_` prefix, which the test fixtures clear.)
+    Otherwise the results are diagnostic: printed, never asserted. The integrity checks always
+    apply.
 - **Rationale**: Defines the measurement points, the load model, and the hardware context, so
   results are reproducible (CHK030). It also resolves analysis finding I3: the record is now
   finalized after response assembly, which matches the SC-009 boundary. Feature 002 (spec FR-005,
@@ -601,19 +696,34 @@ alternatives that were rejected.
 
   | Limit | Setting | Default | Where checked | Result |
   |-------|---------|---------|---------------|--------|
-  | Request body | `INTELLIROUTE_MAX_REQUEST_BYTES` | 1,048,576 | Request middleware, before body parsing and before authentication | 413 `payload_too_large` |
+  | Request body | `INTELLIROUTE_MAX_REQUEST_BYTES` | 1,048,576 | Request middleware, before body parsing. A declared `Content-Length` is checked before authentication; a body without one is counted while it is read (after authentication) | 413 `payload_too_large` |
   | Messages | `INTELLIROUTE_MAX_MESSAGES` | 256 | `api/mappers.py`, after authentication and schema validation | 400 `invalid_request`, `param: messages` |
   | Image parts | `INTELLIROUTE_MAX_IMAGES` | 0 | `api/mappers.py`, as above | 400 `invalid_request`, `param: messages[i].content[j]` |
 
   - The middleware rejects at once when `Content-Length` exceeds the limit. Otherwise it wraps
     the ASGI `receive` channel, counts bytes as they arrive, and aborts with 413 as soon as the
     count passes the limit, so it never buffers more than the limit.
-  - A 413 is logged as one `request_rejected` event: request id, reason, and declared length, but
-    no client identity and no body. It produces no routing record, because the request was never
-    authenticated.
-- **Why the body check runs before authentication**: only middleware can stop an oversized body
-  before it is read. The limit itself isn't sensitive, so returning 413 before 401 reveals
-  nothing useful.
+  - A 413 is logged as one `request_rejected` event: request id, reason, and declared length,
+    never the body.
+  - **Routing record** (owner-approved 2026-12-31, Phase 7 readiness finding C1, option A): the
+    body is read by the route only after `require_client` has run, so a streamed oversized body is
+    detected *after* authentication. Constitution Principle V requires exactly one routing record
+    per authenticated request. So in its body-limit handler the middleware checks the request
+    state: if a `ClientContext` is there, it puts `RoutingRecord.minimal(request_id, client_id,
+    invalid_request, "")` on the state and sends the 413 through `send_with_context`, which
+    finalizes the record; the record is emitted once after the response, as usual. The
+    `request_rejected` event then also carries `client_id` (stamped from the context variable).
+    Without a `ClientContext` (declared-length rejections, or a body passing the limit before
+    authentication finished), there is no record and no client identity. Authentication still
+    runs before the body is read, nothing is buffered before authentication, and the existing
+    `invalid_request` status is used: `ExecutionStatus` has no body-size value, and 413's error
+    `type` is already `invalid_request_error`.
+  - **Rejected alternatives**: buffering the whole body before authentication (every
+    unauthenticated client could make the gateway read up to 1 MB, and it changes the streaming
+    design); amending the constitution (out of scope).
+- **Why the declared-size check runs before authentication**: only middleware can stop an
+  oversized body before it is read. The limit itself isn't sensitive, so returning 413 before 401
+  reveals nothing useful.
 - **Authentication before JSON parsing** (owner-approved 2026-12-31, analysis finding I7): when
   an endpoint declares a Pydantic body parameter, FastAPI reads and parses the JSON body
   *before* it runs dependencies such as `require_client`. A malformed body would then get 400
@@ -735,6 +845,15 @@ alternatives that were rejected.
     - **Small and rate-limit friendly**: one request per model, at most 3 by default (hard cap
       5), sent one at a time with a pause of at least 1 s. There are no retries beyond the
       gateway's bounded policy, and after a 429 the rest of that provider's models are skipped.
+    - **How it learns the provider status** (owner-approved 2026-12-31, Phase 7 readiness
+      finding M4): HTTP error bodies stay sanitized and never carry provider details (spec
+      FR-009.5). The script builds the gateway with `create_app(settings, log_handler=…)`, using
+      an in-memory handler that keeps the parsed `routing_decision` events. After each response
+      it looks up the record whose `request_id` equals the response's
+      `X-IntelliRoute-Request-Id` header, after flushing the log queue. The "provider returned
+      429" signal is `provider_status_code == 429` in that record. The script reports only the
+      record's `status`, `attempts`, `provider_execution_status`, and `provider_status_code`,
+      never message content.
     - **Synthetic input**: a fixed built-in prompt, `max_tokens` ≤ 16, and no `user` field.
     - **Report**: model id, provider, HTTP status, status or error code, attempts, latency
       (client-measured and `intelliroute.latency_ms`), and the request id. No response content

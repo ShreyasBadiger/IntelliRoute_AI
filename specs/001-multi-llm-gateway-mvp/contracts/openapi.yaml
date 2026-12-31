@@ -11,7 +11,14 @@ info:
 
     Compatibility scope (spec FR-001.7): non-streaming OpenAI Chat Completions, model list, and
     error envelope, limited to the fields defined here; baseline = OpenAI public API reference
-    as of 2026-12-31. This document is the authoritative compatibility contract.
+    as of 2026-12-31. This document is the authoritative compatibility contract. The
+    framework-generated `/docs`, `/redoc`, and `/openapi.json` pages are informational, may
+    differ from this document, and are served only when `INTELLIROUTE_DOCS_ENABLED` is true
+    (production deployments set it to false).
+
+    Requests that match no path get 404, and requests with an unsupported method get 405, both in
+    the standard error envelope (`code: invalid_request`, `type: invalid_request_error`,
+    `param: null`) with the request id, and without authentication (spec FR-009.2).
 servers:
   - url: http://localhost:8000
 security:
@@ -28,7 +35,9 @@ paths:
 
         Processing order: the body-size limit is checked first (413), then authentication (401),
         and only then is the JSON body parsed and validated (400). A missing or invalid API key
-        therefore always yields 401, even when the body is malformed JSON.
+        therefore always yields 401, even when the body is malformed JSON. (A body sent without
+        an honest Content-Length is counted while it is read, after authentication; it still gets
+        413, and the authenticated request gets one routing record.)
       requestBody:
         required: true
         content:
@@ -61,6 +70,7 @@ paths:
         '503': { $ref: '#/components/responses/NoEligibleModel' }
         '504': { $ref: '#/components/responses/ProviderTimeout' }
         '500': { $ref: '#/components/responses/InternalError' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
 
   /v1/models:
     get:
@@ -80,6 +90,7 @@ paths:
               schema: { $ref: '#/components/schemas/ModelList' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '500': { $ref: '#/components/responses/InternalError' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
 
   /health:
     get:
@@ -132,8 +143,11 @@ components:
             error: { message: "messages must contain at least one user message with text", type: invalid_request_error, code: invalid_request, param: messages, request_id: req_x }
     PayloadTooLarge:
       description: |
-        Request body exceeds the configured limit (default 1 MB). Checked before the body is parsed
-        and before authentication; no routing record is produced.
+        Request body exceeds the configured limit (default 1 MB); the body is never parsed or read
+        past the limit. A declared Content-Length over the limit is rejected before
+        authentication, with no routing record. A body without one is counted while it is read,
+        after authentication; an authenticated request rejected this way gets exactly one minimal
+        routing record with status `invalid_request` (spec FR-001.8, FR-007.1).
       headers: { X-IntelliRoute-Request-Id: { $ref: '#/components/headers/RequestId' } }
       content:
         application/json:
@@ -205,6 +219,19 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
+    MethodNotAllowed:
+      description: |
+        The path exists but doesn't support this HTTP method. Framework response rewritten into
+        the envelope; the `Allow` header is kept. No authentication runs and no routing record is
+        produced. Unknown paths get the same envelope with status 404 (spec FR-009.2).
+      headers:
+        X-IntelliRoute-Request-Id: { $ref: '#/components/headers/RequestId' }
+        Allow: { description: Methods the path supports, schema: { type: string } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            error: { message: "Method not allowed for this endpoint", type: invalid_request_error, code: invalid_request, param: null, request_id: req_x }
 
   schemas:
     Classification:
@@ -367,7 +394,7 @@ components:
       properties:
         id: { type: string }
         object: { const: model }
-        created: { type: integer }
+        created: { type: integer, description: 'Always present (spec FR-001.5): the gateway startup time (Unix seconds), the same for every model and stable until restart' }
         owned_by: { type: string, description: Provider name }
         intelliroute:
           type: object

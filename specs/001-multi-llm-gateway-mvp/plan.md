@@ -12,7 +12,8 @@ layers: api, application, domain, and infrastructure. It exposes an OpenAI-compa
 `POST /v1/chat/completions`. For each request it does the following:
 
 1. The request middleware assigns a request id, starts the latency clock, and rejects bodies over
-   the configured size limit with 413, before parsing or authentication.
+   the configured size limit with 413 before parsing: a declared oversized `Content-Length`
+   before authentication, a streamed body while it is read (R21).
 2. Authenticates the caller by comparing the SHA-256 hash of its API key against the configured
    hashes, in constant time.
 3. Validates the request in the API layer, enforces the configurable message and image limits,
@@ -213,19 +214,22 @@ No new violations were introduced.
 | `infrastructure/logging.py` | JSON formatter, request-ID and client-ID context variables and filter, and the `QueueHandler`/`QueueListener` setup (R14). |
 | `api/app.py` | `create_app(settings=None)` factory and lifespan; the composition root that reads `Settings`, starts and stops the log listener, and wires everything into `app.state`, passing plain values inward. It builds **one** `Clock` and gives it to both the middleware and `RetryPolicy` (R20). |
 | `api/dependencies.py` | FastAPI dependencies: `get_service`, and `require_client` (an `async def`, so the `client_id` context variable it sets stays visible for the rest of the request; authentication; stores `ClientContext` on the request). |
-| `api/middleware.py` | Pure-ASGI middleware: request id, latency clock, body-size limit (413), `X-IntelliRoute-Request-Id` on every response, finalizing and emitting the routing record after the response is prepared, and handling unexpected exceptions with a sanitized 500 and exactly one record (R20, R21). |
+| `api/middleware.py` | Pure-ASGI middleware: request id, latency clock, body-size limit (413; a minimal `invalid_request` record when the limit is passed after authentication), `X-IntelliRoute-Request-Id` on every response, finalizing and emitting the routing record after the response is prepared, and handling unexpected exceptions with a sanitized 500 and exactly one record (R20, R21). |
 | `api/mappers.py` | Converts a validated `ChatCompletionRequest` into `RoutingRequest` and `ProviderRequest`, enforcing the message and image limits (R3, R21). |
 | `api/schemas/` | `chat.py`, `models.py`, `errors.py`, `health.py` (data-model §4). |
-| `api/errors.py` | Exception handlers that map domain and application errors (including `ChatFailed`, data-model §2.13) to `ErrorResponse` and status codes, and the request-limit error types raised by the mapper. They never echo submitted values (R22), and they build a minimal record for authenticated requests that fail before the service runs. No catch-all `Exception` handler is registered; the middleware owns unexpected errors (R20). |
+| `api/errors.py` | Exception handlers that map domain and application errors (including `ChatFailed`, data-model §2.13) to `ErrorResponse` and status codes, and the request-limit error types raised by the mapper. They never echo submitted values (R22), and they build a minimal record for authenticated requests that fail before the service runs. A handler for Starlette's `HTTPException` rewrites framework 404/405 responses into the envelope (R15). No catch-all `Exception` handler is registered; the middleware owns unexpected errors (R20). |
 | `api/routes/` | `chat.py` (takes the raw `Request`: authenticate first, then read and validate the body with `ChatCompletionRequest.model_validate_json`, then map), `models.py`, `health.py`. |
 | `main.py` | `app = create_app()` for Uvicorn. |
+| `__main__.py` | `python -m intelliroute`: reads `Settings` and runs Uvicorn on `host`/`port` with `access_log=False` and `log_config=None`; the supported start command (R14, spec NFR-013). |
 
 ## Routing workflow
 
 ```text
 POST /v1/chat/completions
- 1. middleware: request_id = new id; t0 = clock; Content-Length/streamed bytes > max_request_bytes
-       → 413 payload_too_large (request_rejected log; no record; body never parsed)
+ 1. middleware: request_id = new id; t0 = clock; declared Content-Length > max_request_bytes
+       → 413 payload_too_large (request_rejected log; no record; body never read)
+    (a body streamed past the limit while the route reads it → 413 as well; after
+     authentication this adds one minimal invalid_request record, R21)
  2. route (takes the raw FastAPI Request; declares NO Pydantic body parameter, so FastAPI
     doesn't read or parse the body before authentication):
        require_client: Bearer → key < 22 chars? reject : sha256 → constant-time lookup
@@ -299,7 +303,7 @@ The authoritative mapping is spec FR-009.2:
 | Condition | HTTP | `error.code` |
 |-----------|------|--------------|
 | Missing, unknown, or disabled key, or a key shorter than 22 characters | 401 | `invalid_api_key` (type `authentication_error`) |
-| Body larger than `max_request_bytes` (checked before auth) | 413 | `payload_too_large` (type `invalid_request_error`) |
+| Body larger than `max_request_bytes` (declared length checked before auth; streamed bodies while read) | 413 | `payload_too_large` (type `invalid_request_error`) |
 | Malformed JSON (after authentication), schema or validation failure, `stream=true`, `n>1`, no user text, too many messages or images | 400 | `invalid_request` (type `invalid_request_error`) |
 | Explicit model unknown or not authorized (identical bodies) | 404 | `model_not_found` |
 | No authorized, configured model supports the required capabilities (step 2) | 422 | `unsupported_capability` |
@@ -309,12 +313,14 @@ The authoritative mapping is spec FR-009.2:
 | Final attempt timed out (including deadline exhaustion during an attempt) | 504 | `provider_timeout` |
 | Provider failure (non-retryable, or retryable but retries exhausted or cut short by the deadline), persistent provider rate limit, or malformed response | 502 | `provider_error` |
 | Unexpected exception | 500 | `internal_error` |
+| Unknown path / unsupported method (framework response rewritten, R15) | 404 / 405 | `invalid_request` (type `invalid_request_error`) |
 
 ## Security design
 
 - **Authentication**: `Authorization: Bearer <key>`. SHA-256 hashes are compared against every
   configured hash with `hmac.compare_digest`, so timing doesn't reveal a match. Disabled clients
-  are rejected. There is no fallback to anonymous access. Every route except `/health` requires
+  are rejected. There is no fallback to anonymous access. Every route except `/health` (and the
+  informational documentation pages while `INTELLIROUTE_DOCS_ENABLED` is true, R15) requires
   authentication, and on the chat route it runs **before** the body is parsed (only the size
   limit runs earlier), so missing or invalid keys always get 401. Keys must carry at least 128
   bits of randomness; presented keys under 22 characters are rejected before hashing; no usable
@@ -330,7 +336,7 @@ The authoritative mapping is spec FR-009.2:
 - **Credential-to-vendor binding** (spec FR-006.4): `provider_model` must start with its
   provider's LiteLLM prefix, so a credential named for one provider is never sent to another
   vendor.
-- **Request limits**: body ≤ 1 MB (413 before parsing or authentication), ≤ 256 messages, and
+- **Request limits**: body ≤ 1 MB (413 before parsing; declared sizes before authentication), ≤ 256 messages, and
   0 images by default (400); all configurable (spec FR-001.8, R21).
 - **Secrets**: provider keys come only from the environment variables named in config. `.env`,
   `clients.yaml`, and `clients.local.yaml` are git-ignored; only `*.example` files are committed.
@@ -360,7 +366,7 @@ The authoritative mapping is spec FR-009.2:
 | Integration | `tests/integration/test_free_tier_providers.py` | Groq and OpenRouter through the full HTTP path with `acompletion` patched (no network): success and metadata, 429 with `Retry-After` retried, 401 and 402 not retried, `credentials_missing` models excluded, and a free-only client never routed to a paid model (R24). |
 | Contract | `tests/contract/` | Responses validated against the schemas in `contracts/openapi.yaml`. **SDK compatibility (SC-001a)**: the official `openai` Python SDK, with `http_client=httpx.AsyncClient(transport=ASGITransport(app))`, runs `chat.completions.create(model="auto")` and `models.list()`, and gets the SDK's standard exception class for each documented error status. |
 | Evaluation | `tests/eval/` + `tests/fixtures/classification_eval.yaml` | 80-request labeled dataset with a dev/holdout split (R19). Holdout overall accuracy ≥ 90% and per-class recall ≥ 80% (SC-004). 0 ineligible selections across 3 policy profiles (SC-005). The frozen holdout is protected by a SHA-256 manifest. |
-| Perf (opt-in) | `tests/perf/bench_overhead.py` (marker `perf`) | The R20 methodology: 1 Uvicorn worker, 20 mock models, 50 concurrent clients, 500 warm-up + 10,000 measured requests, 3 runs; median-run p95 of the middleware-finalized `overhead_ms` ≤ 50 ms on the reference hardware (SC-009). |
+| Perf (opt-in) | `tests/perf/test_bench_overhead.py` (marker `perf`) | The R20 methodology: the gateway in its own subprocess (`python -m intelliroute`, 1 Uvicorn worker), 20 mock models, a bench clients file, 50 concurrent clients, 500 warm-up + 10,000 measured requests, 3 runs; captured record count must equal requests and no log records may be dropped; median-run p95 of the middleware-finalized `overhead_ms` ≤ 50 ms, asserted only on the reference hardware (`IR_BENCH_REFERENCE=1`; SC-009). |
 | Manual (not a test) | `scripts/live_smoke.py`, run by hand with `--confirm-live` | Verifies real free-tier providers (Gemini, Groq, OpenRouter) through the in-process gateway with `config/models.free.yaml`: free models only, a client limited to free-only policies, a few synthetic requests one at a time, and keys never printed. Refuses when `CI` is set; pytest never collects it. Only its safety guards are unit-tested, offline (`tests/unit/test_live_smoke_guards.py`) (spec NFR-010, R18, R24). |
 | Manual review | Quickstart run (T082) | 10 sampled routing explanations reviewed by a person who doesn't read the code (SC-006). |
 
@@ -380,10 +386,17 @@ marker or fixture bypasses the guard. Real-provider checks are only the manual s
   (the reference client for the in-process compatibility test only; it never calls OpenAI).
 - Version bounds use compatible lower bounds, with an upper bound only on LiteLLM's minor version
   because it changes quickly. Reproducibility comes from the lockfile.
-- **Docker**: multi-stage build. The builder stage runs `uv sync --frozen --no-dev`; the runtime
-  stage is `python:3.11-slim` running as a non-root user, with `config/` mounted read-only.
-  `.dockerignore` keeps `.env`, virtual environments, `tests/`, `specs/`, `scripts/` (manual
-  verification scripts), and real clients files out of the build context.
+- **Docker**: multi-stage build (R17): a builder stage (`python:3.11-slim` plus `uv`) runs
+  `uv sync --frozen --no-dev --no-editable`; an optional `test` stage adds the dev group and runs
+  the suite under Python 3.11 (spec NFR-001); the runtime stage is `python:3.11-slim` running as
+  a non-root user, entry point `python -m intelliroute`, a `HEALTHCHECK` on `/health`, and
+  `config/` mounted read-only. `README.md` must be committed and in the build context (it is the
+  package readme). `.dockerignore` keeps `.env`, virtual environments (`.venv`, `proj_venv`),
+  `tests/` (except for the `test` stage), `specs/`, `scripts/` (manual verification scripts),
+  and real clients files out of the build context.
+- **Local environment**: uv's default is `.venv`; this repository's developers set
+  `UV_PROJECT_ENVIRONMENT=proj_venv` (R17).
+- **CI**: optional and outside the MVP scope; the gates below are run by developers (R17).
 - **Quality gates**: `ruff check`, `ruff format --check`, `mypy src` (strict), and
   `mypy scripts/live_smoke.py` under the same strict settings, plus the default `pytest` suite,
   which never calls a real provider.
@@ -422,7 +435,7 @@ spec is committed.
 | LiteLLM SDK only, not Router or Proxy (R1) | Routing stays ours, deterministic and explainable | We give up LiteLLM's load-balancing and fallback (out of scope anyway) |
 | App-owned retry (R2) | Exact attempt count, a closed list of retryable errors, `Retry-After`, a total deadline, and deterministic tests | Reimplements a small LiteLLM feature; LiteLLM's and the SDKs' retries must stay disabled to avoid duplicates (approved deviation) |
 | Middleware-finalized latency (R20) | The measurement covers authentication, validation, response assembly, and logging, matching SC-009 | The body's `intelliroute.latency_ms` is only provisional; the routing record holds the authoritative value |
-| Body-size check before authentication (R21) | Oversized bodies are never read or parsed | Unauthenticated oversized requests get 413 instead of 401 (the limit isn't sensitive) |
+| Body-size check before authentication (R21) | Bodies with an oversized declared length are never read, and no body is read past the limit | Unauthenticated oversized requests get 413 instead of 401 (the limit isn't sensitive); a streamed body is only caught while read, after authentication, and then gets a minimal record |
 | Chat route parses the body itself, after authentication (R21) | Missing or invalid keys always get 401, even with malformed JSON; authenticated malformed requests still get a routing record | No automatic FastAPI body binding; the route calls `model_validate_json` and the error handler maps its errors |
 | Queue-based logging (R14) | File and console writes never block the event loop | One extra listener thread; logs must be flushed on shutdown |
 | Heuristic token estimation (R4) | Deterministic, no dependencies, provider-neutral | Estimates can be off by ±20–30%; covered by the output reserve and large context windows |
@@ -472,9 +485,11 @@ config/
 docs/
 ├── api.md                   # API usage (T079)
 ├── configuration.md         # environment and configuration guide (T080)
-└── architecture.md          # layers, workflow, decisions (T081)
+├── architecture.md          # layers, workflow, decisions (T081); links docs/learning/
+└── learning/                # learning guides 01–07 (existing; linked, not duplicated)
 src/intelliroute/
 ├── __init__.py
+├── __main__.py              # `python -m intelliroute`: Settings → uvicorn.run (no access log)
 ├── main.py
 ├── api/
 │   ├── app.py               # create_app + lifespan (composition root; reads Settings, passes plain values)
@@ -511,14 +526,15 @@ src/intelliroute/
 tests/
 ├── conftest.py              # network guard, env isolation, app/client fixtures
 ├── support/assertions.py    # shared no-leak assertion helper (prompt, user, key, hash markers)
-├── fixtures/{models.test.yaml, models.empty.yaml, models.bench.yaml, routing.test.yaml,
-│             clients.test.yaml, classification_eval.yaml, classification_eval.holdout.sha256}
+├── fixtures/{models.test.yaml, models.empty.yaml, models.bench.yaml, clients.bench.yaml,
+│             routing.test.yaml, clients.test.yaml, classification_eval.yaml,
+│             classification_eval.holdout.sha256}
 ├── unit/{domain/, application/, infrastructure/, api/, test_layering.py, test_network_guard.py,
 │         test_live_smoke_guards.py}   # last file: offline guard tests for the manual script (A1)
 ├── integration/
 ├── contract/                # incl. OpenAI SDK compatibility test (in-process)
 ├── eval/                    # SC-004/SC-005 evaluation
-└── perf/                    # SC-009 benchmark (marker: perf)
+└── perf/test_bench_overhead.py  # SC-009 benchmark (marker: perf)
 scripts/
 └── live_smoke.py            # MANUAL free-tier verification; not a test; never in CI or the image (A1, R24)
 ```

@@ -35,9 +35,16 @@ schemas.
 
 The `authentication_error` status never appears in a RoutingRecord: requests that fail
 authentication get no routing record (FR-007.1 covers authenticated requests only). They are
-logged as a separate `auth_rejected` event that contains no key material. Requests rejected for
-body size (413) are rejected before authentication, so they get no routing record either. They
-are logged as a `request_rejected` event with no client identity and no body content.
+logged as a separate `auth_rejected` event that contains no key material. Body-size rejections
+(413) depend on when the limit is detected (spec FR-001.8; Phase 7 finding C1):
+- **Declared `Content-Length` over the limit**: rejected before authentication, so no routing
+  record. Logged as a `request_rejected` event with no client identity and no body content.
+- **Body without an honest `Content-Length`**: counted while it is read, after authentication.
+  An authenticated request then gets exactly one minimal record with status `invalid_request`
+  (§2.11), and its `request_rejected` event also carries `client_id`. Still no body content.
+
+Unknown paths and unsupported methods (404/405 `invalid_request`, spec FR-009.2) never reach
+authentication, so they get no routing record.
 
 ---
 
@@ -141,6 +148,12 @@ structured-output signal, since `RoutingRequest` carries only `structured_output
 `(estimated_input_tokens × input_price_per_mtok + reserved_output_tokens × output_price_per_mtok) / 1_000_000`.
 It is never computed through `float`. Ranking compares these exact values.
 
+> **Two costs, one name** (Phase 7 finding L5): this field is the **pre-routing estimate**, made
+> before execution to rank candidates; it appears to clients only inside `routing_reason`.
+> `RoutingRecord.estimated_cost_usd` and `RoutingMetadata.estimated_cost_usd` (§2.11, §4) are the
+> **usage-based cost**, computed after execution from reported usage, and `0.000000` for free
+> models. Documentation must always say which one it means.
+
 ### 2.8 `RoutingDecision`
 
 | Field | Type | Notes |
@@ -226,7 +239,10 @@ The per-request metadata from FR-007.
 - **Pre-service failures**: if an authenticated request fails before the service runs (for
   example, a 400 from schema validation or the message and image limits), the error handler
   assembles a minimal record (request id, client id, status, and the requested model if it was
-  parsed).
+  parsed). When the body limit is passed while an authenticated request's body is being read
+  (413, spec FR-001.8), the request middleware assembles the minimal record itself, with status
+  `invalid_request` and `requested_model` empty (the body was never parsed), and emits it
+  through the normal finalization path.
 - **Serialization**: `to_log_dict()` returns a JSON-serializable `dict` that round-trips through
   `json.dumps`/`json.loads` without loss (spec NFR-014, check 1).
 
@@ -270,11 +286,13 @@ values, `api_base`, or the client-supplied `user` value (spec FR-001.9, FR-007.4
 **State transitions** (per request):
 
 ```text
-received ─body > max_request_bytes→ 413 payload_too_large [request_rejected event, no record]
+received ─declared Content-Length > max_request_bytes→ 413 payload_too_large [request_rejected event, no record]
    │
 authenticated? ─no→ 401 [auth_rejected event, no record]
    │yes (ClientContext stored on the request)
-validated (body read and parsed only after authentication) ─malformed JSON/schema/unsupported param/message or image limit→ status=invalid_request (400, minimal record)
+body read ─running byte count > max_request_bytes→ 413 payload_too_large, status=invalid_request (minimal record, emitted by the middleware)
+   │
+validated (body parsed only after authentication) ─malformed JSON/schema/unsupported param/message or image limit→ status=invalid_request (400, minimal record)
    │
 mapped to domain objects in the API layer (RoutingRequest + ProviderRequest)
    │
@@ -372,7 +390,8 @@ The authoritative field-level description is in
 | `INTELLIROUTE_MAX_IMAGES` | `max_images: int` | `0` (≥ 0); 0 disables image inputs |
 | `INTELLIROUTE_LOG_QUEUE_CAPACITY` | `log_queue_capacity: int` | `10000` (≥ 1); bounded logging queue; records beyond it are dropped and counted (research R14) |
 | `INTELLIROUTE_LOG_LEVEL` | `log_level: str` | `INFO` |
-| `INTELLIROUTE_HOST` / `INTELLIROUTE_PORT` | | `0.0.0.0` / `8000` |
+| `INTELLIROUTE_HOST` / `INTELLIROUTE_PORT` | `host: str` / `port: int` | `0.0.0.0` / `8000`; bind address used by the `python -m intelliroute` entry point (spec NFR-013) |
+| `INTELLIROUTE_DOCS_ENABLED` | `docs_enabled: bool` | `true`; serves the informational `/docs`, `/redoc`, `/openapi.json` pages. Production deployments should set `false` (spec FR-001.7) |
 
 Provider credentials are read from whatever environment variable names the models file declares
 (for example `OPENAI_API_KEY`). They are never fields of `Settings`. `Settings` is read only in
@@ -468,7 +487,7 @@ the schemas.
 | `ChatCompletionResponse` | OpenAI `chat.completion` object plus the `intelliroute: RoutingMetadata` extension. |
 | `RoutingMetadata` | `request_id`, `selected_model`, `provider`, `classification`, `required_capabilities`, `deciding_factor`, `routing_reason`, `attempts`, `latency_ms`, `provider_latency_ms`, `estimated_cost_usd`. `latency_ms` here is provisional: the body is built before the middleware's final measurement, and `RoutingRecord.latency_ms` is the authoritative value. Never contains the `user` value. |
 | `ErrorResponse` | `{"error": {"message", "type", "code", "param", "request_id"}}`. Field rules are listed below. |
-| `ModelList` / `ModelInfo` | OpenAI `list` / `model` objects, plus the `intelliroute` extension (provider, capabilities, context_window, pricing, billing, available, priorities). Contains authorized models only (spec FR-001.5). |
+| `ModelList` / `ModelInfo` | OpenAI `list` / `model` objects (`id`, `object`, `created`, `owned_by`), plus the `intelliroute` extension (provider, capabilities, context_window, pricing, billing, available, priorities). `created` is the gateway's startup time in Unix seconds, identical for every model and stable until restart (Phase 7 finding L2). Contains authorized models only (spec FR-001.5). |
 | `HealthResponse` | `status`, `models_total`, `models_available`, `version`. |
 
 **`ChatCompletionRequest` field rules.** A schema failure returns 400 `invalid_request` with
@@ -496,7 +515,7 @@ checked in the API mapper (spec FR-001.8).
 | Field | Rule |
 |-------|------|
 | `ErrorResponse.message` | Human-readable. Never contains provider messages, stack traces, credentials, or submitted values. |
-| `ErrorResponse.type` | Equals `code`, except `authentication_error` (401) and `invalid_request_error` (400, 413). |
-| `ErrorResponse.code` | One of: `invalid_api_key` (401), `payload_too_large` (413), `invalid_request` (400), `model_not_found` (404), `unsupported_capability` (422), `no_eligible_model` (403 or 503), `no_available_models` (503), `provider_timeout` (504), `provider_error` (502), `internal_error` (500). See spec FR-009.2. |
+| `ErrorResponse.type` | Equals `code`, except `authentication_error` (401) and `invalid_request_error` (400, 404/405 `invalid_request`, 413). |
+| `ErrorResponse.code` | One of: `invalid_api_key` (401), `payload_too_large` (413), `invalid_request` (400; also 404 for an unknown path and 405 for an unsupported method), `model_not_found` (404), `unsupported_capability` (422), `no_eligible_model` (403 or 503), `no_available_models` (503), `provider_timeout` (504), `provider_error` (502), `internal_error` (500). See spec FR-009.2. |
 | `ErrorResponse.param` | The field path for 400 schema errors (for example `messages` or `messages[2].content[0]`), `model` for 404 `model_not_found`, otherwise null (including 400 for malformed JSON). |
 | `ErrorResponse.request_id` | Always present; equals the `X-IntelliRoute-Request-Id` header. |
