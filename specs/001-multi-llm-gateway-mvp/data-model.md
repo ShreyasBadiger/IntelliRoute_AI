@@ -49,7 +49,7 @@ One routable model, built from a validated `ModelConfig` (section 3.2) at startu
 
 | Field | Type | Rules |
 |-------|------|-------|
-| `model_id` | `str` | Unique across the registry; `^[a-z0-9][a-z0-9._-]{0,63}$`. This is the public id clients see and send. |
+| `model_id` | `str` | Unique across the registry; `^[a-z0-9][a-z0-9._-]{0,63}$`; must not be the reserved value `auto` (spec FR-001.2). This is the public id clients see and send. |
 | `provider` | `Provider` | |
 | `provider_model` | `str` | Model string passed to the executor (for example `openai/gpt-4o-mini`). Never exposed through the API. |
 | `capabilities` | `frozenset[Capability]` | Non-empty and must include `chat`. |
@@ -357,7 +357,7 @@ ModelsFile {
   models: list[ModelConfig]   (may be empty; an empty registry is valid → health "degraded")
 }
 ModelConfig {
-  id, provider, provider_model (must start with the provider's LiteLLM prefix), capabilities: list[Capability],
+  id (identifier pattern; never the reserved `auto`), provider, provider_model (must start with the provider's LiteLLM prefix), capabilities: list[Capability],
   context_window: int>0, pricing: {input_per_mtok: Decimal>=0, output_per_mtok: Decimal>=0},
   enabled: bool=true, priorities: dict[Classification, int 0..1000] (non-empty),
   allowed_policies: list[str] (non-empty, ⊆ policies),

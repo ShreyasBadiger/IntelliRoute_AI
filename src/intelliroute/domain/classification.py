@@ -18,12 +18,36 @@ def _keyword_pattern(keyword: str) -> re.Pattern[str]:
     return re.compile(r"\b" + r"\s+".join(words) + r"\b", re.IGNORECASE)
 
 
-def _matched_keywords(keywords: tuple[str, ...], texts: tuple[str, ...]) -> list[str]:
-    return [
-        f"keyword:{keyword}"
-        for keyword in keywords
-        if any(_keyword_pattern(keyword).search(text) for text in texts)
-    ]
+# A cheap substring check that skips the regex when a keyword can't match. It is safe only for
+# needles made of these characters: every character that IGNORECASE matches to an ASCII letter
+# folds to exactly that letter under `_fold` (verified over all of Unicode), and `-` and `'` only
+# match themselves. The regex still makes every final decision.
+_PREFILTER_SAFE = re.compile(r"^[a-z'-]+$")
+
+
+def _fold(text: str) -> str:
+    return text.casefold().replace("i\u0307", "i").replace("\u0131", "i")
+
+
+@lru_cache(maxsize=512)
+def _prefilter_needle(keyword: str) -> str | None:
+    first_word = keyword.split()[0]
+    return first_word if _PREFILTER_SAFE.match(first_word) else None
+
+
+def _matched_keywords(
+    keywords: tuple[str, ...], texts: tuple[str, ...], folded: tuple[str, ...]
+) -> list[str]:
+    matched = []
+    for keyword in keywords:
+        needle = _prefilter_needle(keyword)
+        pattern = _keyword_pattern(keyword)
+        if any(
+            (needle is None or needle in lowered) and pattern.search(text)
+            for text, lowered in zip(texts, folded, strict=True)
+        ):
+            matched.append(f"keyword:{keyword}")
+    return matched
 
 
 class RuleBasedClassifier:
@@ -39,13 +63,15 @@ class RuleBasedClassifier:
     def classify(self, request: RoutingRequest, rules: RoutingRules) -> ClassificationResult:
         tokens = self._estimator.estimate_input_tokens(request)
         turns = request.turn_count
+        texts = request.user_texts
+        folded = tuple(_fold(text) for text in texts)
 
         structured: list[str] = []
         if request.structured_output_requested:
             structured.append("response_format")
-        structured += _matched_keywords(rules.extraction_keywords, request.user_texts)
+        structured += _matched_keywords(rules.extraction_keywords, texts, folded)
 
-        complex_: list[str] = _matched_keywords(rules.reasoning_keywords, request.user_texts)
+        complex_: list[str] = _matched_keywords(rules.reasoning_keywords, texts, folded)
         if tokens >= rules.complex_min_tokens:
             complex_.append(f"tokens>={rules.complex_min_tokens}")
         if turns >= rules.complex_min_turns:

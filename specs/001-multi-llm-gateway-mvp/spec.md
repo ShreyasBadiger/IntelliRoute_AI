@@ -505,6 +505,8 @@ confirm that each produces exactly one structured routing record with all requir
   OpenAI-compatible chat-completion format (a model field, a list of role/content messages, and
   optional generation parameters).
 - **FR-001.2**: System MUST treat a model value of `auto` as a request for automatic routing.
+  `auto` is therefore a reserved identifier: no configured model may use it as its `id`, and a
+  configuration that does is rejected at startup (FR-010.2).
 - **FR-001.3**: System MUST treat any other model value as an explicit request for that registered
   model. The eligibility rules in FR-005.2 apply, except the classification-priority rule (the
   client chose the model). The model is never substituted.

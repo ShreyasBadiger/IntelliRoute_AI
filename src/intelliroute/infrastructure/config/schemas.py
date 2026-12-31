@@ -22,7 +22,7 @@ from pydantic import (
     model_validator,
 )
 
-from intelliroute.domain.models import IDENTIFIER_PATTERN
+from intelliroute.domain.models import AUTO_MODEL_ID, IDENTIFIER_PATTERN
 from intelliroute.domain.types import (
     BillingTier,
     Capability,
@@ -140,6 +140,15 @@ class ModelConfig(_Strict):
     api_base: HttpUrl | None = None
     billing: BillingTier | None = None
     mock: MockConfig | None = None
+
+    @field_validator("id")
+    @classmethod
+    def _not_reserved(cls, value: str) -> str:
+        if value == AUTO_MODEL_ID:
+            raise ValueError(
+                f"'{AUTO_MODEL_ID}' is reserved for automatic routing and cannot be a model id"
+            )
+        return value
 
     @property
     def resolved_billing(self) -> BillingTier:

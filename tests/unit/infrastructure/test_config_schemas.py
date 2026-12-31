@@ -142,6 +142,20 @@ def test_duplicate_model_id_is_rejected() -> None:
     _reject(ModelsFile, doc, "models[2]", "duplicate")
 
 
+def test_reserved_auto_model_id_is_rejected() -> None:
+    # `auto` requests automatic routing (spec FR-001.2), so no model may use it as its id.
+    doc = models_doc()
+    model(doc, 2)["id"] = "auto"
+    _reject(ModelsFile, doc, "models[2]", "id", "reserved for automatic routing")
+
+
+@pytest.mark.parametrize("model_id", ["auto-fast", "autopilot", "my-auto", "auto.v2"])
+def test_ids_merely_containing_auto_are_accepted(model_id: str) -> None:
+    doc = models_doc()
+    model(doc, 2)["id"] = model_id
+    assert validate_document(ModelsFile, doc, "models.yaml").models[2].id == model_id
+
+
 def test_capabilities_without_chat_are_rejected() -> None:
     doc = models_doc()
     model(doc, 0)["capabilities"] = ["structured_output"]

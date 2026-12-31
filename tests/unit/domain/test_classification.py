@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
@@ -295,6 +296,29 @@ def test_keywords_come_from_routing_rules() -> None:
     assert classify(Spec(texts=("ponder this",)), custom) == (COMPLEX, ("keyword:ponder",))
     assert classify(Spec(texts=("tabulate it",)), custom) == (STRUCTURED, ("keyword:tabulate",))
     assert classify(Spec(texts=("analyze it",)), custom)[0] is SIMPLE
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Please DER\u0130VE it",  # dotted capital I
+        "der\u0131ve it",  # dotless i
+        "\u017ftep by \u017ftep",  # long s
+        "TRADE-OFF and Root  Cause",
+        "stra\u00dfe extract",
+        "nothing relevant here",
+    ],
+)
+def test_keyword_matching_equals_plain_case_insensitive_regex(text: str) -> None:
+    # The substring prefilter must never change which keywords match.
+    keywords = RULES.extraction_keywords + RULES.reasoning_keywords
+    expected = [
+        f"keyword:{k}"
+        for k in keywords
+        if re.search(r"\b" + r"\s+".join(map(re.escape, k.split())) + r"\b", text, re.IGNORECASE)
+    ]
+    _, matched = classify(Spec(texts=(text,)))
+    assert [r for r in matched if r.startswith("keyword:")] == expected
 
 
 # --- result contents and determinism -----------------------------------------------------------

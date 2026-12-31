@@ -84,3 +84,9 @@ def test_get_returns_model_or_none() -> None:
 def test_duplicate_model_ids_are_rejected() -> None:
     with pytest.raises(ValueError, match="unique"):
         ModelRegistry([make_model("alpha"), make_model("alpha")], policies={"general"})
+
+
+def test_model_definition_rejects_the_reserved_auto_id() -> None:
+    with pytest.raises(ValueError, match="reserved for automatic routing"):
+        make_model("auto")
+    assert make_model("auto-fast").model_id == "auto-fast"

@@ -23,6 +23,8 @@ from intelliroute.domain.types import (
 )
 
 IDENTIFIER_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+# The `model` value that requests automatic routing (spec FR-001.2); no model may use it as its id.
+AUTO_MODEL_ID = "auto"
 PRIORITY_MIN = 0
 PRIORITY_MAX = 1000
 KEY_SHA256_BYTES = 32
@@ -89,6 +91,8 @@ class ModelDefinition:
     def __post_init__(self) -> None:
         if not IDENTIFIER_PATTERN.match(self.model_id):
             raise ValueError("ModelDefinition.model_id does not match the identifier pattern")
+        if self.model_id == AUTO_MODEL_ID:
+            raise ValueError("ModelDefinition.model_id 'auto' is reserved for automatic routing")
         if not self.provider_model:
             raise ValueError("ModelDefinition.provider_model must not be empty")
         if Capability.CHAT not in self.capabilities:

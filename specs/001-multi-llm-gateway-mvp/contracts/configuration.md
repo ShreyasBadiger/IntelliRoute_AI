@@ -94,6 +94,8 @@ models:
 **Rejected at startup** (examples):
 
 - A duplicate `id`.
+- The reserved `id: auto`, which means automatic routing in a request's `model` field (spec
+  FR-001.2). Only the exact value is reserved; ids such as `auto-fast` are allowed.
 - `capabilities` without `chat`.
 - An unknown capability, provider, or classification key.
 - A negative price, or `context_window` ≤ 0.
