@@ -457,13 +457,22 @@ LiteLLM adapter, error mapping, and same-model retries (spec FR-006, FR-009.4).
 ### Tests for Milestone 5 (write first, confirm they fail)
 
 - [ ] T046 [P] [US1] Write `tests/unit/infrastructure/test_mock_executor.py`. Cover each behavior in spec FR-006.2 (data-model.md `MockBehavior.kind`):
-  - `echo` and `fixed` return content plus deterministic `TokenUsage`;
+  - `echo` and `fixed` return content plus deterministic `TokenUsage` (analysis finding M1). Assert exact values:
+    - `echo` content is the last user message's text parts joined by `"\n"`; it is `""` with no user message, or when the last user message has only an image;
+    - `fixed` content is `MockBehavior.fixed_content`, or `""` when that isn't configured;
+    - `prompt_tokens` equals `HeuristicTokenEstimator` applied to the `RoutingRequest` built from the same messages; for example, one user message `"hello"` → 6;
+    - `completion_tokens` = ⌈len(content) ÷ 4⌉, and `total_tokens` is the sum;
   - `timeout` raises a `transient_timeout` `ProviderError`;
   - `connection_error` raises a `transient` error that represents a connection failure;
   - `transient` always raises a `transient` error, which leads to retry exhaustion;
   - `rate_limited` raises a `transient` error with status 429 and `ProviderError.retry_after_s` equal to the configured `MockBehavior.retry_after_s`;
   - `error` raises a `permanent` error;
-  - `transient_then_success` fails once *per request*, then succeeds;
+  - `transient_then_success` (research R11; analysis finding M2):
+    - the first attempt with a `ProviderRequest` object fails with `transient`, and the next attempt with **the same object** succeeds;
+    - two different objects with identical content each fail once (no value-based state);
+    - two requests interleaved with `asyncio.gather` don't affect each other;
+    - after a success, the same object starts a new lifecycle and fails once again;
+    - after the last strong reference is dropped and `gc.collect()` runs, the executor's internal state is empty, so no request object is retained;
   - `no_usage` returns `ExecutionResult.usage is None`;
   - `malformed` raises `permanent`.
 
@@ -500,7 +509,13 @@ LiteLLM adapter, error mapping, and same-model retries (spec FR-006, FR-009.4).
 
 ### Implementation for Milestone 5
 
-- [ ] T050 [P] [US1] Implement `MockModelExecutor` in `src/intelliroute/infrastructure/llm/mock_executor.py`. Behavior comes from `ModelDefinition.execution` (`MockBehavior`), covering all ten `MockBehaviorKind` values; `latency_ms` is simulated with `asyncio.sleep`, bounded by the `timeout_s` argument; usage comes from the token estimator (research R11). Makes T046 pass. Depends on T013, T033.
+- [ ] T050 [P] [US1] Implement `MockModelExecutor` in `src/intelliroute/infrastructure/llm/mock_executor.py`. Behavior comes from `ModelDefinition.execution` (`MockBehavior`), covering all ten `MockBehaviorKind` values; `latency_ms` is simulated with `asyncio.sleep`, bounded by the `timeout_s` argument.
+  - **Shared counting first** (research R11; analysis finding L1): add `MessageParts`, `count_message_parts(messages)`, `estimate_tokens(text_part_chars, message_count, image_count)`, and `estimate_text_tokens(text)` to `src/intelliroute/domain/tokens.py`, standard library only. `HeuristicTokenEstimator.estimate_input_tokens` must delegate to `estimate_tokens`, so its results don't change: the existing `tests/unit/domain/test_tokens.py` must still pass unmodified. Add tests for the new functions to that file: counting rules for string, list, and `null` content; ignored `tool_calls` and `name`; and image parts.
+  - Refactor `tests/support/eval_dataset.py::routing_request` to call `count_message_parts`, keeping only its dataset-specific extra `images` count. T036, T040, and T045 must still pass unchanged.
+  - Mock usage follows spec FR-006.2: `prompt_tokens = estimate_tokens(...)` over `count_message_parts(request.messages)`, `completion_tokens = estimate_text_tokens(content)`, and `total_tokens` is the sum. `echo` content follows FR-006.2.
+  - `transient_then_success` state follows research R11 (owner-approved option A): a private `dict[int, weakref.ref[ProviderRequest]]` keyed by `id(request)` and checked with `ref() is request`. The entry is removed on success or by the weak reference's callback. There is no global counter, no value-based key, and no `await` between the check and the update. The `ModelExecutor` port is unchanged.
+
+  Makes T046 pass. Depends on T013, T033.
 - [ ] T051 [P] [US1] Implement `LiteLLMExecutor` and `harden_litellm()` in `src/intelliroute/infrastructure/llm/litellm_executor.py`:
   - async `litellm.acompletion(model=provider_model, messages, api_key, api_base, timeout=timeout_s, num_retries=0, max_retries=0, user=request.user, **request.params)`. Neither LiteLLM nor the provider SDK client retries, so the application `RetryPolicy` stays the single retry mechanism (approved deviations D-2 and D-3);
   - normalizes the response, measures `attempt_latency_ms` (data-model.md `ExecutionResult.attempt_latency_ms`) for the attempt, and maps exceptions with the research R12 table (connection errors, timeouts, 429, and retryable 5xx are retryable errors; everything else is permanent), keeping the mapping in one table;
@@ -592,7 +607,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   Depends on T010.
 - [ ] T061 [US1] Implement `ChatCompletionService.complete(routing_request: RoutingRequest, provider_request: ProviderRequest, client: ClientContext, request_id: str, deadline: float) -> ChatOutcome` in `src/intelliroute/application/chat_service.py`. It receives **only domain objects and plain values**; it never sees or imports API schemas (`intelliroute.api`), `Settings`, or any infrastructure module (analysis finding I2):
   - call `RoutingEngine.route(routing_request, client, rules)`;
-  - run `RetryPolicy.run(lambda timeout_s: executor.execute(selected, provider_request, timeout_s), deadline, attempt_timeout_s=selected.timeout_s)`;
+  - run `RetryPolicy.run(lambda timeout_s: executor.execute(selected, provider_request, timeout_s), deadline, attempt_timeout_s=selected.timeout_s)`. The closure passes the **same** `provider_request` object to every attempt, and the service never creates or reuses another one for the request (the lifecycle contract in research R11);
   - compute the cost and assemble the `RoutingRecord` (status, decision, attempts, provider execution status and code, provider phase duration as `provider_latency_ms`);
   - **return** the record in `ChatOutcome`, or attach it to the typed error raised on failure. The service **never emits** the `routing_decision` event; the middleware finalizes and emits it after the response is prepared (T026, research R20).
 
@@ -623,6 +638,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   In every case, assert the OpenAI error envelope and `request_id`. Check with the shared helper (`tests/support/assertions.py`) that no prompt marker or `user` marker appears in any body (SC-007, spec FR-001.9). Depends on T029.
 - [ ] T063 [US5] Implement the exception handlers in `src/intelliroute/api/errors.py`:
   - map each domain or application error to `ErrorResponse` with the HTTP status, `type`, and `code` from spec FR-009.2;
+  - `UnsupportedCapabilityError` → 422 `unsupported_capability`, using the existing message template (`No authorized model supports required capabilities: <sorted list>`, as in the OpenAPI example) for **both** automatic and explicit requests (analysis finding L2). For an explicit request the named model is the only candidate considered (research R8), so the wording stays accurate and reveals no other model. No mode-specific message or new error class is introduced;
   - validation errors → 400 `invalid_request`. That covers the `pydantic.ValidationError` raised by `ChatCompletionRequest.model_validate_json` in the chat route (with `param` set to the dotted field path, or null for malformed JSON) and any FastAPI `RequestValidationError` (replacing FastAPI's default 422). Messages are built from the field path and error type only; Pydantic's `input` and `ctx` values are never included, so no submitted value is echoed (research R22);
   - the mapper's limit errors → 400 `invalid_request` with `param`;
   - authentication → 401;
@@ -633,7 +649,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   Register the handlers in `api/app.py`. The 413 response is produced by the middleware (T026). Depends on T011, T025, T027, T060.
 - [ ] T064 [US1] Implement API-to-domain mapping and `POST /v1/chat/completions` (analysis finding I2; research R3, R21):
   - `src/intelliroute/api/mappers.py`:
-    - `to_domain(request: ChatCompletionRequest, limits: RequestLimits) -> tuple[RoutingRequest, ProviderRequest]`. It enforces `max_messages` and `max_images`, raising a limit error mapped to 400 with `param`. It builds `RoutingRequest` (data-model §2.5; only user-message text as content) and `ProviderRequest` (data-model.md `ProviderRequest.messages`, `.params`, `.user`);
+    - `to_domain(request: ChatCompletionRequest, limits: RequestLimits) -> tuple[RoutingRequest, ProviderRequest]`. It enforces `max_messages` and `max_images`, raising a limit error mapped to 400 with `param`. It builds `RoutingRequest` (data-model §2.5; only user-message text as content) and `ProviderRequest` (data-model.md `ProviderRequest.messages`, `.params`, `.user`). It creates **one new `ProviderRequest` per HTTP request** (research R11 lifecycle contract). It gets `text_part_chars`, `user_texts`, `message_count`, `turn_count`, and `image_count` **only** from the shared `domain/tokens.py::count_message_parts` (T050; analysis finding L1), with no counting loop of its own;
     - `RequestLimits` holds plain ints from the composition root. This module is the only place where API schemas become domain objects.
   - `src/intelliroute/api/routes/chat.py` (analysis finding I7; research R21). The endpoint declares **no** Pydantic body parameter, so FastAPI never reads or parses the body before authentication. In order, it:
     1. accepts the raw FastAPI `Request`;
@@ -669,9 +685,9 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
     - data-model.md `RoutingRequest.text_part_chars` holds one character count per text part across **all** roles (`system`, `developer`, `user`, `assistant`, `tool`), for both string and list content;
     - `RoutingRequest.image_count` counts `image_url` content parts;
     - `RoutingRequest.max_output_tokens` is filled with `select_max_output_tokens` (T033): `max_completion_tokens` takes precedence over `max_tokens`, and the value is `None` when neither is set;
-    - for a sample of evaluation-dataset entries, `to_domain(...)` produces the same `RoutingRequest` as the shared test helper `tests/support/eval_dataset.routing_request`, so the helper used by T040 and T045 stays faithful to the real mapper.
+    - for a sample of evaluation-dataset entries, `to_domain(...)` produces the same `RoutingRequest` as the shared test helper `tests/support/eval_dataset.routing_request`, so the helper used by T040 and T045 stays faithful to the real mapper (both use `count_message_parts`, so this checks the remaining field mapping).
 
-  Depends on T013, T057, T058, T061, T063.
+  Depends on T013, T050 (`count_message_parts`), T057, T058, T061, T063.
 - [ ] T065 [P] [US1] Write `tests/integration/test_chat_completions.py`:
   - US1 scenarios 1–4 (scenarios 5 and 6 are covered by T029 and T070);
   - quickstart S3–S7 (simple, structured, complex, determinism over 20 calls, explicit model);

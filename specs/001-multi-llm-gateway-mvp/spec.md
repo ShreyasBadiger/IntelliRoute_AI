@@ -707,17 +707,29 @@ confirm that each produces exactly one structured routing record with all requir
 - **FR-006.2**: System MUST provide a mock provider that needs no credentials or network access
   and returns deterministic responses, including token usage. Each mock model is configured with
   exactly one behavior:
-  - `echo`: success;
-  - `fixed`: success with configured content;
+  - `echo`: success; the content is the text of the **last `user`-role message**, with its text
+    parts joined by `"\n"` in their original order. It is an empty string when the request has
+    no user message, or when the last user message has no text parts (for example, only
+    images);
+  - `fixed`: success with configured content (an empty string when none is configured);
   - `timeout`: always times out;
   - `connection_error`: always fails with a connection error (retryable);
   - `transient`: always fails with a retryable provider error, so retries are exhausted;
   - `rate_limited`: always fails with a rate-limit error, with an optional configured
     `Retry-After` value;
   - `error`: always fails with a permanent error;
-  - `transient_then_success`: fails once with a retryable error, then succeeds;
-  - `no_usage`: success without usage data;
+  - `transient_then_success`: the **first attempt of each request** fails with a retryable
+    error, and the next retry of the same request succeeds with `echo` content. Each request has
+    its own state, so independent and concurrent requests never affect each other (research
+    R11);
+  - `no_usage`: success (`echo` content) without usage data;
   - `malformed`: returns a malformed response.
+
+  Successful mock responses report deterministic token usage, computed with the FR-005.7
+  heuristic and no tokenizer:
+  - `prompt_tokens` = the FR-005.7 estimated input tokens over all request messages;
+  - `completion_tokens` = ⌈characters in the response content ÷ 4⌉;
+  - `total_tokens` = `prompt_tokens` + `completion_tokens`.
 
   A configurable artificial latency is also supported, which simulates slow responses. Together
   these let every success and error flow in this spec be tested without real provider

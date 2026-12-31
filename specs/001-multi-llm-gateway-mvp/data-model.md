@@ -312,6 +312,12 @@ it.
 | `params` | `Mapping[str, Any]` | The forwarded parameters from spec FR-001.6 that the client actually set (for example `temperature`, `max_tokens`, `response_format`, `tools`, `tool_choice`, `stop`, `seed`). Unknown fields never appear here. |
 | `user` | `str or None` | Forwarded to the provider unchanged. Never logged or copied elsewhere (spec FR-001.9). |
 
+**Lifecycle**: one `ProviderRequest` object represents one execution lifecycle. The API mapper
+creates it once per HTTP request, and every attempt within that request's `RetryPolicy.run`
+receives the same object (research R11; the mock executor's `transient_then_success` state
+relies on object identity). `messages` are counted only through `domain/tokens.py`
+`count_message_parts` (research R11).
+
 The per-attempt timeout is passed to `ModelExecutor.execute(model, request, timeout_s)` as a
 separate argument (research R2).
 

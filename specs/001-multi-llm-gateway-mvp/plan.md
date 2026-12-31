@@ -190,7 +190,7 @@ No new violations were introduced.
 | `domain/models.py` | Frozen dataclasses for entities loaded from configuration: `ModelDefinition`, `ExecutionTarget`, `MockBehavior`, `ApiClient`, `ClientContext`, `RoutingRules` (data-model §2.1, §2.3, §2.4). |
 | `domain/routing_types.py` | Frozen dataclasses for per-request entities: `RoutingRequest`, `ClassificationResult`, `CandidateEvaluation`, `RoutingDecision`, `ExecutionResult`, `TokenUsage`, `AssistantMessage` (data-model §2.5–§2.9). |
 | `domain/registry.py` | `ModelRegistry`, sorted by id when loaded and never changed afterwards (it may be empty); `available_count()` and `authorized_for(policies)`. |
-| `domain/tokens.py` | `TokenEstimator` protocol and the default heuristic (R4). |
+| `domain/tokens.py` | `TokenEstimator` protocol and the default heuristic (R4); `select_max_output_tokens`; the single shared message-counting function `count_message_parts` and the FR-005.7 helpers `estimate_tokens`/`estimate_text_tokens`, used by the API mapper and the mock executor (R11). |
 | `domain/classification.py` | `RuleBasedClassifier`: precedence rules, returns `ClassificationResult` (R5). |
 | `domain/capabilities.py` | `resolve_required_capabilities()` (R6). |
 | `domain/eligibility.py` | Ordered filters returning `CandidateEvaluation`s (R7). |

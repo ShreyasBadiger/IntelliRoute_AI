@@ -301,7 +301,51 @@ alternatives that were rejected.
     - optional `latency_ms` (simulates slow responses; combined with a short per-attempt timeout
       it produces a real timeout), `fixed_content`, and `retry_after_s` (used with
       `rate_limited`).
-  - Mock responses are deterministic, and their token usage comes from the token estimator.
+  - Mock responses are deterministic. Their token usage follows spec FR-006.2: `prompt_tokens`
+    is the FR-005.7 estimate over all request messages, `completion_tokens` =
+    ⌈len(content) ÷ 4⌉, and `total_tokens` is their sum. `echo` returns the last user message's
+    text parts joined by `"\n"`, or `""` when there is no user text.
+  - **One shared message-counting function** (analysis finding L1). `domain/tokens.py` defines
+    `count_message_parts(messages) -> MessageParts`, a pure, standard-library-only function over
+    OpenAI-shaped message mappings (the shape `ProviderRequest.messages` already carries).
+    - `MessageParts` holds `text_part_chars`, `user_texts`, `message_count`, `turn_count`, and
+      `image_count`, with the same meanings as the data-model §2.5 `RoutingRequest` fields.
+    - Counting rules: string content is one text part. In list content, each
+      `{"type": "text"}` part is a text part and each `{"type": "image_url"}` part is an image
+      part; other part types aren't counted (the API schema admits only these two). `null`
+      content has no parts. `tool_calls`, `name`, and other message fields are never counted.
+    - The same module provides `estimate_tokens(text_part_chars, message_count, image_count)`,
+      the FR-005.7 formula. `HeuristicTokenEstimator.estimate_input_tokens` delegates to it, so
+      routing and mock usage can never disagree. It also provides `estimate_text_tokens(text)`
+      (⌈len ÷ 4⌉) for completion tokens.
+    - Callers: `api/mappers.py` builds `RoutingRequest` from `MessageParts` (T064); the mock
+      executor computes `prompt_tokens` from it (T050); `tests/support/eval_dataset.py` uses it
+      instead of its own loop (T050). No other layer counts message parts.
+  - **`transient_then_success` state** (analysis finding M2; owner-approved option A, with no
+    change to the `ModelExecutor` port):
+    - *Lifecycle contract*: one `ProviderRequest` object represents one execution lifecycle.
+      `api/mappers.py` creates a new object for every HTTP request (T064). The application
+      service passes that same object to every attempt of `RetryPolicy.run`, through the `call`
+      closure (T061). Nothing else reuses it.
+    - *Tracking*: the mock executor keeps a private `dict[int, weakref.ref[ProviderRequest]]`
+      keyed by `id(request)`. An entry counts only when `ref() is request`, so a reused `id`
+      can't be confused with an old object. `ProviderRequest` supports weak references but is
+      unhashable (its messages are dicts), so `WeakKeyDictionary` and value-based keys can't be
+      used. Entries are never keyed by value: two identical concurrent requests are different
+      objects, so they get independent state.
+    - *Behavior*: on an attempt with no live entry, record a weak reference and raise the
+      retryable error. On an attempt that finds its own entry, remove it and succeed.
+    - *Cleanup*: after a success the entry is removed immediately. After a terminal failure (for
+      example `retry_count = 0`), the weak reference's callback removes the entry when the
+      request object is garbage-collected at the end of the request. No request object is kept
+      alive, and there is no global counter.
+    - *Reuse*: reusing an object **after a success** starts a new lifecycle (it fails once
+      again). Reusing an object **after a terminal failure** is outside the lifecycle contract;
+      its next attempt succeeds. The executor can't observe a terminal failure through the
+      current port. Option B (an `attempt` argument on `execute`) was considered and declined to
+      keep the completed Phase 2 port unchanged.
+    - *Concurrency*: the check and the update happen with no `await` between them on the
+      single event-loop thread, so concurrent requests can't interleave inside them.
   - Separately, one adapter test calls the real LiteLLM adapter with LiteLLM's built-in
     `mock_response=` parameter, so the request translation and response normalization are
     exercised without any network call.
