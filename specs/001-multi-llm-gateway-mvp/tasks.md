@@ -264,7 +264,7 @@ factory with the health endpoint. Every later milestone needs these.
   - **Headers**: sets `X-IntelliRoute-Request-Id` on **every** response, including 401, 413, 4xx, and 500 (spec FR-007.5).
   - **Latency finalization**: when the app sends `http.response.start`, if `request.state` holds a record implementing a small `FinalizableRecord` protocol (`finalize(latency_ms) -> dict`; `RoutingRecord` implements it in T060), it calls `finalize(now − t0)`. After the response is passed on, it writes exactly one `routing_decision` event. The write isn't measured (spec SC-009, FR-007.5).
 
-  Depends on T015, T016.
+  Depends on T015, T016. *(Phase 6 readiness finding H1: T063 extends this middleware to own unexpected exceptions, returning a sanitized 500 with exactly one record; research R20.)*
 - [X] T027 Implement `create_app(settings: Settings | None = None)` in `src/intelliroute/api/app.py` as the composition root:
   - a lifespan that calls `configure_logging(level, queue_capacity=Settings.log_queue_capacity)`, starts the returned `QueueListener` (and stops it safely with `stop_logging` on shutdown, flushing queued records and reporting drops), then calls `load_configuration`, letting `ConfigurationError` stop startup;
   - stores the registry, rules, and clients on `app.state`;
@@ -566,15 +566,15 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
     - valid key + malformed JSON body → 400 `invalid_request`;
     - oversized body with any key → 413;
     - in the 401 cases the route never reads or parses the body (verified with a spy on the validation function);
-  - a malformed `Authorization` header (not Bearer) → 401;
+  - a malformed `Authorization` header → 401. That covers a non-Bearer scheme, `Bearer` with no key, two spaces before the key, and a key containing whitespace. `bearer <key>` and `BEARER <key>` authenticate (spec FR-002.1; Phase 6 readiness finding L3);
   - `/v1/chat/completions` and `/v1/models` need authentication, `/health` doesn't;
   - a spy executor is never called on a 401;
   - the `auth_rejected` log event contains no key, hash, or prompt text, checked with the shared `tests/support/assertions.py` helper;
   - no `routing_decision` event is emitted.
 - [ ] T056 [US2] Implement `ApiKeyStore.authenticate(raw_key) -> ClientContext | None` in `src/intelliroute/infrastructure/security/key_store.py` (research R9), using data-model.md §2.3 `ApiClient.key_sha256` (32-byte SHA-256 digest, unique across clients, compared in constant time and never logged), `ApiClient.enabled` (disabled clients are rejected with the same 401), `ApiClient.policies`, and `ApiClient.client_id` (returned in `ClientContext` as the tenant identifier). Keys shorter than 22 characters are rejected before hashing. Makes T054 pass. Depends on T009, T023.
-- [ ] T057 [US2] Implement the `require_client` dependency in `src/intelliroute/api/dependencies.py`:
-  - strict `Bearer <key>` parsing;
-  - on success, store the `ClientContext` on `request.state` and set the logging `client_id` context variable (the tenant identifier; approved deviation D-4);
+- [ ] T057 [US2] Implement the `require_client` dependency in `src/intelliroute/api/dependencies.py`, as an **`async def`** (Phase 6 readiness finding M3). FastAPI runs plain `def` dependencies in a worker thread with a copy of the context variables, so the `client_id` it sets would be lost:
+  - `Authorization` parsing per spec FR-002.1 (finding L3): the scheme `Bearer` in any letter case, exactly one space, then a non-empty key with no whitespace. Anything else is treated as a missing key;
+  - on success, store the `ClientContext` on `request.state` and set the logging `client_id` context variable (the tenant identifier; approved deviation D-4). It then stays set for the rest of the request and is reset by the middleware (T026);
   - on failure, log `auth_rejected` and raise the 401 handled in T063.
 
   Wire `ApiKeyStore` into the `api/app.py` lifespan. Depends on T027, T056.
@@ -597,21 +597,23 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   - `to_client_metadata()`: the `RoutingMetadata` fields only, with no `policy_restricted_count`, `matched_rules`, or `excluded_counts`, and a provisional `latency_ms`;
   - `headers()`: the `X-IntelliRoute-*` headers, leaving out unknown values.
 
-  It never holds the `user` value. Add `tests/unit/application/test_records.py`, covering:
+  It never holds the `user` value. The usage-based `estimated_cost_usd` follows data-model.md `RoutingRecord.estimated_cost_usd` (Phase 6 readiness finding M1): `(prompt_tokens × input_price_per_mtok + completion_tokens × output_price_per_mtok) / 1_000_000` in exact `Decimal`, serialized with exactly six decimal places (reuse `domain/explanation.py::format_cost`); `"0.000000"` for `billing: free` models, mock models with synthetic prices included; `None` without usage.
+
+  Add `tests/unit/application/test_records.py`, covering:
   - field presence per data-model §2.11;
-  - cost from usage × prices;
+  - cost from usage × prices: exact units (for example 1,000 prompt + 500 completion tokens at `3.00`/`15.00` → `"0.010500"`), six-decimal rounding, `"0.000000"` for a free mock model with synthetic prices, and `None` without usage;
   - `finalize` arithmetic;
   - redaction, using the shared helper with a `user` marker;
   - a lossless round trip of `to_log_dict()` through `json.dumps`/`json.loads` (spec NFR-014, check 1).
 
   Depends on T010.
-- [ ] T061 [US1] Implement `ChatCompletionService.complete(routing_request: RoutingRequest, provider_request: ProviderRequest, client: ClientContext, request_id: str, deadline: float) -> ChatOutcome` in `src/intelliroute/application/chat_service.py`. It receives **only domain objects and plain values**; it never sees or imports API schemas (`intelliroute.api`), `Settings`, or any infrastructure module (analysis finding I2):
-  - call `RoutingEngine.route(routing_request, client, rules)`;
-  - run `RetryPolicy.run(lambda timeout_s: executor.execute(selected, provider_request, timeout_s), deadline, attempt_timeout_s=selected.timeout_s)`. The closure passes the **same** `provider_request` object to every attempt, and the service never creates or reuses another one for the request (the lifecycle contract in research R11);
-  - compute the cost and assemble the `RoutingRecord` (status, decision, attempts, provider execution status and code, provider phase duration as `provider_latency_ms`);
-  - **return** the record in `ChatOutcome`, or attach it to the typed error raised on failure. The service **never emits** the `routing_decision` event; the middleware finalizes and emits it after the response is prepared (T026, research R20).
+- [ ] T061 [US1] Implement `ChatCompletionService.complete(routing_request: RoutingRequest, provider_request: ProviderRequest, client: ClientContext, request_id: str, deadline: float) -> ChatOutcome` in `src/intelliroute/application/chat_service.py`, and `ChatOutcome` / `ChatFailed` in `src/intelliroute/application/outcomes.py`, citing data-model.md §2.13 `ChatOutcome.result`, `.record`, `.selected` and `ChatFailed.status`, `.record`, `.cause` (Phase 6 readiness finding M2). It receives **only domain objects and plain values**; it never sees or imports API schemas (`intelliroute.api`), `Settings`, or any infrastructure module (analysis finding I2):
+  - call `RoutingEngine.route(routing_request, client, rules)`. A `RoutingError` becomes `ChatFailed(status, record, cause=the error)`, with the record holding what is known so far (classification, required capabilities and excluded counts when available, `attempts = 0`, `not_executed`);
+  - run `RetryPolicy.run(lambda timeout_s: executor.execute(selected, provider_request, timeout_s), deadline, attempt_timeout_s=selected.timeout_s)`. The closure passes the **same** `provider_request` object to every attempt, and the service never creates or reuses another one for the request (the lifecycle contract in research R11). A failed `ExecutionOutcome` becomes `ChatFailed(outcome.status, record, cause=outcome.error)`;
+  - compute the usage-based cost (T060) and assemble the `RoutingRecord` (status, decision, attempts, provider execution status and code, provider phase duration as `provider_latency_ms`);
+  - **return** `ChatOutcome(result, record, selected)` on success. The service **never emits** the `routing_decision` event; the middleware finalizes and emits it after the response is prepared (T026, research R20). Unexpected exceptions aren't wrapped; they reach the middleware (research R20).
 
-  Add `tests/unit/application/test_chat_service.py`, using a fake executor. It asserts that the record is returned or attached on every path, that nothing is logged as `routing_decision`, that `ProviderRequest.user` reaches the executor but not the record, and that `RetryPolicy.run` receives the selected model's `timeout_s` as `attempt_timeout_s` and the absolute `deadline` unchanged. Depends on T044, T052, T053, T060.
+  Add `tests/unit/application/test_chat_service.py`, using a fake executor. It asserts that a record is returned in `ChatOutcome` or carried by `ChatFailed` on every path, with the correct `status` and `cause` type for each data-model §2.13 row, that nothing is logged as `routing_decision`, that `ProviderRequest.user` reaches the executor but not the record, and that `RetryPolicy.run` receives the selected model's `timeout_s` as `attempt_timeout_s` and the absolute `deadline` unchanged. Depends on T044, T052, T053, T060.
 - [ ] T062 [P] [US5] Write `tests/integration/test_errors.py`. Cover every row of spec FR-009.2, through HTTP:
   - an app built from `models.empty.yaml` → 503 `no_available_models`;
   - an all-unavailable registry (optional credentials unset) → 503 `no_available_models`;
@@ -633,20 +635,30 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
     - one image part with the default image limit → 400 `invalid_request` pointing to the part;
     - with `max_images=1`, the image is accepted and routed to a `vision` model;
   - an invalid `user` value (non-string) → 400 whose body doesn't contain the value;
-  - an injected unexpected exception → 500 `internal_error` with no traceback.
+  - an injected unexpected exception (raised inside the route after authentication) → 500 `internal_error` with no traceback or exception message in the body, the `x-intelliroute-request-id` header present, exactly one `routing_decision` with status `internal_error`, and a `request_failed` log event that carries only `error_class` (research R20; Phase 6 readiness finding H1). The same exception before authentication → 500 with no record. An oversized streamed body still gives 413, not 500.
 
   In every case, assert the OpenAI error envelope and `request_id`. Check with the shared helper (`tests/support/assertions.py`) that no prompt marker or `user` marker appears in any body (SC-007, spec FR-001.9). Depends on T029.
 - [ ] T063 [US5] Implement the exception handlers in `src/intelliroute/api/errors.py`:
-  - map each domain or application error to `ErrorResponse` with the HTTP status, `type`, and `code` from spec FR-009.2;
+  - map each domain or application error to `ErrorResponse` with the HTTP status, `type`, and `code` from spec FR-009.2. `ChatFailed` (T061) is mapped **by cause type first** using the data-model.md §2.13 table (`NoAuthorizedModelsError` → 403 and `NoEligibleModelError` → 503, both `no_eligible_model`; provider failures → 504 or 502 from `ChatFailed.status`). Its `record` goes on `request.state`;
   - `UnsupportedCapabilityError` → 422 `unsupported_capability`, using the existing message template (`No authorized model supports required capabilities: <sorted list>`, as in the OpenAPI example) for **both** automatic and explicit requests (analysis finding L2). For an explicit request the named model is the only candidate considered (research R8), so the wording stays accurate and reveals no other model. No mode-specific message or new error class is introduced;
   - validation errors → 400 `invalid_request`. That covers the `pydantic.ValidationError` raised by `ChatCompletionRequest.model_validate_json` in the chat route (with `param` set to the dotted field path, or null for malformed JSON) and any FastAPI `RequestValidationError` (replacing FastAPI's default 422). Messages are built from the field path and error type only; Pydantic's `input` and `ctx` values are never included, so no submitted value is echoed (research R22);
-  - the mapper's limit errors → 400 `invalid_request` with `param`;
+  - **define the request-limit error types here** (Phase 6 readiness finding L1), for example `RequestLimitError(param: str)` with `MessageLimitExceeded` and `ImageLimitExceeded` subclasses, mapped to 400 `invalid_request` with `param`. The mapper (T064) imports them, so there is no cycle;
   - authentication → 401;
-  - anything unexpected → 500 `internal_error`, logging only the exception class;
+  - **no catch-all `Exception` or 500 handler is registered with FastAPI** (Phase 6 readiness finding H1): Starlette would run it in `ServerErrorMiddleware`, outside the request middleware. Instead, extend `RequestContextMiddleware` (`api/middleware.py`, from T026) per research R20 "unexpected errors":
+    - it catches any exception other than its body-limit signal (413 handling is unchanged);
+    - if the response hasn't started, it sends a sanitized 500 `internal_error` envelope with the request id header. For authenticated requests (a `ClientContext` on the state), it replaces any record on the state with `RoutingRecord.minimal(request_id, client_id, internal_error, requested_model)`, finalized through the normal path, so exactly one `routing_decision` is emitted;
+    - if the response has already started, it sends nothing more and emits the already-finalized record once;
+    - either way it logs one `request_failed` event with only `error_class` and `response_started`, and doesn't re-raise. Flags prevent duplicate response starts and duplicate records.
+
+    Extend `tests/unit/api/test_middleware.py` (the existing tests stay unchanged and must pass) with cases for:
+    - a failure before the response starts, authenticated and not;
+    - a failure after the response starts (no second send, one record);
+    - an exception message containing a marker that never appears in logs or the body;
+    - the body-limit signal still producing 413;
   - for authenticated requests (`ClientContext` on `request.state`), put the record carried by the error, or a `RoutingRecord.minimal(...)` for failures before the service ran, on `request.state`, so the middleware emits exactly one record;
   - attach `X-IntelliRoute-*` headers from the record when present.
 
-  Register the handlers in `api/app.py`. The 413 response is produced by the middleware (T026). Depends on T011, T025, T027, T060.
+  Register the handlers in `api/app.py`. The 413 response is produced by the middleware (T026). Depends on T011, T025, T027, T060, T061 (`ChatFailed`).
 - [ ] T064 [US1] Implement API-to-domain mapping and `POST /v1/chat/completions` (analysis finding I2; research R3, R21):
   - `src/intelliroute/api/mappers.py`:
     - `to_domain(request: ChatCompletionRequest, limits: RequestLimits) -> tuple[RoutingRequest, ProviderRequest]`. It enforces `max_messages` and `max_images`, raising a limit error mapped to 400 with `param`. It builds `RoutingRequest` (data-model §2.5; only user-message text as content) and `ProviderRequest` (data-model.md `ProviderRequest.messages`, `.params`, `.user`). It creates **one new `ProviderRequest` per HTTP request** (research R11 lifecycle contract). It gets `text_part_chars`, `user_texts`, `message_count`, `turn_count`, and `image_count` **only** from the shared `domain/tokens.py::count_message_parts` (T050; analysis finding L1), with no counting loop of its own;
@@ -656,20 +668,22 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
     2. relies on the middleware (T026), which has already enforced the body-size limit (413);
     3. authenticates with `require_client` (401 on failure, before the body is read);
     4. reads `await request.body()`;
-    5. validates with `ChatCompletionRequest.model_validate_json(body)`. A malformed body or schema failure raises a validation error, which T063 maps to 400 with a minimal routing record for the authenticated client;
+    5. validates with `ChatCompletionRequest.model_validate_json(body)`. A malformed body or schema failure raises a validation error, which T063 maps to 400 with a minimal routing record for the authenticated client. Once parsing succeeds, stores the requested model on `request.state`, so that any later minimal record, including the middleware's 500 record, carries it;
     6. converts the request with `to_domain(...)`;
     7. computes the absolute request deadline **once, here at the API boundary**: `deadline = t0 + total_deadline_s` (t0 from the middleware; `total_deadline_s` is a plain value injected by the composition root). Nothing else computes or stores a request deadline;
     8. calls `ChatCompletionService.complete(routing_request, provider_request, client, request_id, deadline)`. The service receives only domain objects.
 
     The route then:
-    - builds a `ChatCompletionResponse`, including `intelliroute` from `to_client_metadata()` and the `X-IntelliRoute-*` headers;
+    - builds a `ChatCompletionResponse` from `ChatOutcome` (data-model §2.13), including `intelliroute` from `to_client_metadata()` and the `X-IntelliRoute-*` headers;
     - sets `model` to the selected public id;
+    - sets `id` and `created` per spec FR-008.1 (Phase 6 readiness finding L4): `id` = `result.provider_response_id` when non-empty, otherwise `"chatcmpl-" + request_id[4:]` (the 26 characters after `req_`); `created` = `int(time.time())` when the response is assembled;
     - passes `choices[].message.tool_calls` and null content through (spec FR-008.3);
     - places the record on `request.state` for the middleware.
   - The OpenAPI schema for the endpoint's request body is supplied explicitly (`openapi_extra`), so the published contract still shows `ChatCompletionRequest`.
   - `src/intelliroute/api/app.py`, in the lifespan:
-    - wire `CompositeExecutor` and `RoutingEngine`;
-    - build `RetryPolicy` from `Settings.retry_count`, `Settings.retry_backoff_base_s`, and `SystemClock`, passed as plain values (no deadline is stored in `RetryPolicy`);
+    - wire one shared `MockModelExecutor` and `LiteLLMExecutor` into `CompositeExecutor`, and wire `RoutingEngine`;
+    - build **one** `SystemClock` instance in `create_app` and pass it to both `RequestContextMiddleware` and `RetryPolicy` (Phase 6 readiness finding L6; research R20), so the deadline from the middleware's `t0` and the retry policy's time checks share one timebase;
+    - build `RetryPolicy` from `Settings.retry_count`, `Settings.retry_backoff_base_s`, and that clock, passed as plain values (no deadline is stored in `RetryPolicy`);
     - pass `Settings.total_deadline_s` as a plain value to the chat route (step 7), the only place the request deadline is computed;
     - build `RequestLimits` from `Settings.max_messages` and `Settings.max_images`;
     - construct the service;
@@ -702,7 +716,7 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   - a request carrying a top-level `intelliroute` field is accepted, but the field isn't forwarded to the executor, and the response's `intelliroute` object contains only gateway-generated metadata.
 
   No new dependency. Depends on T064.
-- [ ] T067 [P] [US1] Write `tests/contract/test_openai_sdk_compat.py` (SC-001a). Create an `openai.AsyncOpenAI(base_url="http://testserver/v1", api_key=<test key>, http_client=httpx.AsyncClient(transport=ASGITransport(app)))` and run `chat.completions.create(model="auto", ...)` and `models.list()`. Each documented error status must raise the SDK's standard exception class: `AuthenticationError` 401, `BadRequestError` 400, `NotFoundError` 404, `UnprocessableEntityError` 422, `PermissionDeniedError` 403, the generic `APIStatusError` for 413, and `InternalServerError` for 5xx. The traffic stays in-process. Depends on T064.
+- [ ] T067 [P] [US1] Write `tests/contract/test_openai_sdk_compat.py` (SC-001a). Create an `openai.AsyncOpenAI(base_url="http://testserver/v1", api_key=<test key>, max_retries=0, http_client=httpx.AsyncClient(transport=ASGITransport(app)))` and run `chat.completions.create(model="auto", ...)` and `models.list()`. `max_retries=0` (Phase 6 readiness finding L2) stops the SDK from retrying 429 and 5xx responses, so each error check sends exactly one request and emits one `routing_decision`. Each documented error status must raise the SDK's standard exception class: `AuthenticationError` 401, `BadRequestError` 400, `NotFoundError` 404, `UnprocessableEntityError` 422, `PermissionDeniedError` 403, the generic `APIStatusError` for 413, and `InternalServerError` for 5xx. The traffic stays in-process. Depends on T064.
 - [ ] T068 [P] [US1] Define `ModelList` and `ModelInfo` in `src/intelliroute/api/schemas/models.py`, citing data-model.md `ModelInfo` fields, including (A1) `billing`; never `provider_model`, `api_key_env`, or `api_base`. Depends on T008, T084.
 - [ ] T069 [US1] Implement `GET /v1/models` (authenticated, spec FR-001.5) in `src/intelliroute/api/routes/models.py`, using `registry.authorized_for(client.policies)`. Register it in `api/app.py`. Depends on T057, T063 (the 401 error envelope), and T068.
 - [ ] T070 [P] [US1] Write `tests/integration/test_models_endpoint.py`:
@@ -717,10 +731,10 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
 ### User Story 6 — Routing metadata
 
 - [ ] T071 [P] [US6] Write `tests/integration/test_routing_metadata.py`:
-  - **exactly one** `routing_decision` event per authenticated request, emitted by the middleware after the response is prepared, for success and for every FR-009.2 failure path. That includes 400 validation and limit failures, which carry a minimal record;
+  - **exactly one** `routing_decision` event per authenticated request, emitted by the middleware after the response is prepared, for success and for every FR-009.2 failure path. That includes 400 validation and limit failures, which carry a minimal record, and an unexpected 500, which carries the middleware's `internal_error` record (research R20);
   - a valid key with a malformed JSON body → exactly one `routing_decision` event with status `invalid_request`, the `client_id`, an empty `requested_model`, and `provider_execution_status` `not_executed`. A missing or invalid key with a malformed body → no `routing_decision` event, only `auth_rejected` (research R21);
   - a 413 produces no `routing_decision` event, only a `request_rejected` event;
-  - the fields present match the data-model §2.11 presence column, including `client_id` (the tenant identifier) and `overhead_ms`;
+  - the fields present match the data-model §2.11 presence column, including `client_id` (the tenant identifier) and `overhead_ms`. `estimated_cost_usd` is a six-decimal string; it is `"0.000000"` for mock models even when their synthetic prices are non-zero, and it can differ from the pre-routing estimate in `routing_reason` (finding M1);
   - `provider_execution_status` is `not_executed` for pre-execution failures;
   - `latency_ms ≥ provider_latency_ms`, `overhead_ms == latency_ms − provider_latency_ms`, and the record's `latency_ms` ≥ the provisional body `intelliroute.latency_ms`;
   - every request-scoped log entry after authentication carries `request_id` and `client_id` (spec NFR-011);

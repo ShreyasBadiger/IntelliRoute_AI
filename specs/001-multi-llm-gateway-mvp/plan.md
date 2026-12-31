@@ -199,7 +199,8 @@ No new violations were introduced.
 | `domain/router.py` | `RoutingEngine.route(request, client, rules) -> RoutingDecision`: runs the routing workflow steps a–h and raises domain errors. |
 | `domain/errors.py` | `NoAvailableModelsError`, `ModelNotFoundError`, `NoAuthorizedModelsError`, `UnsupportedCapabilityError`, `NoEligibleModelError`, `ProviderError` (with `retry_after_s`). |
 | `domain/ports.py` | `ModelExecutor` protocol (`async execute(model, request: ProviderRequest, timeout_s) -> ExecutionResult`), `Clock` protocol (monotonic time and `async sleep`), and the `ProviderRequest` dataclass (data-model §2.12): full messages, forwarded parameters, and `user`, passed through to the executor and never read by routing logic. |
-| `application/chat_service.py` | `ChatCompletionService.complete(routing_request, provider_request, client, request_id, deadline)`: routes, executes with retry, computes cost, and **returns** the assembled `RoutingRecord` (it never logs it). Receives domain objects only. |
+| `application/chat_service.py` | `ChatCompletionService.complete(routing_request, provider_request, client, request_id, deadline)`: routes, executes with retry, computes the usage-based cost, and returns `ChatOutcome` or raises `ChatFailed`, both carrying the assembled `RoutingRecord` (it never logs it). Receives domain objects only. |
+| `application/outcomes.py` | `ChatOutcome(result, record, selected)` and the `ChatFailed(status, record, cause)` exception (data-model §2.13). Imports only `domain` and `application/records.py`. |
 | `application/retry.py` | `RetryPolicy(retry_count, backoff_base_s, clock)`, all plain values; it stores no deadline. `run(call, deadline, attempt_timeout_s)`: the absolute `deadline` is computed once at the API boundary and passed in; retryable-only retries, exponential backoff with `Retry-After`, each attempt's timeout `min(attempt_timeout_s, deadline − now)`, no attempt or wait past the deadline, attempt counting, phase timing (R2). |
 | `application/records.py` | `RoutingRecord` assembly, `finalize(latency_ms)` (sets `latency_ms` and `overhead_ms`), and redaction-safe, JSON-round-trippable serialization. |
 | `infrastructure/config/settings.py` | `Settings` (pydantic-settings, `INTELLIROUTE_` prefix), including the retry, deadline, and request-limit values. Read only by the composition root. |
@@ -210,12 +211,12 @@ No new violations were introduced.
 | `infrastructure/llm/mock_executor.py` | Deterministic mock behaviors, including slow, connection-error, retryable, and rate-limited behaviors (R11). |
 | `infrastructure/llm/composite_executor.py` | Sends each request to the mock or LiteLLM executor based on the model's configured provider. Every non-mock provider (openai, anthropic, gemini, groq, openrouter, vllm) goes to LiteLLM; adding a provider needs no routing change (R24). |
 | `infrastructure/logging.py` | JSON formatter, request-ID and client-ID context variables and filter, and the `QueueHandler`/`QueueListener` setup (R14). |
-| `api/app.py` | `create_app(settings=None)` factory and lifespan; the composition root that reads `Settings`, starts and stops the log listener, and wires everything into `app.state`, passing plain values inward. |
-| `api/dependencies.py` | FastAPI dependencies: `get_service`, `require_client` (authentication; stores `ClientContext` on the request). |
-| `api/middleware.py` | Pure-ASGI middleware: request id, latency clock, body-size limit (413), `X-IntelliRoute-Request-Id` on every response, and finalizing and emitting the routing record after the response is prepared (R20, R21). |
+| `api/app.py` | `create_app(settings=None)` factory and lifespan; the composition root that reads `Settings`, starts and stops the log listener, and wires everything into `app.state`, passing plain values inward. It builds **one** `Clock` and gives it to both the middleware and `RetryPolicy` (R20). |
+| `api/dependencies.py` | FastAPI dependencies: `get_service`, and `require_client` (an `async def`, so the `client_id` context variable it sets stays visible for the rest of the request; authentication; stores `ClientContext` on the request). |
+| `api/middleware.py` | Pure-ASGI middleware: request id, latency clock, body-size limit (413), `X-IntelliRoute-Request-Id` on every response, finalizing and emitting the routing record after the response is prepared, and handling unexpected exceptions with a sanitized 500 and exactly one record (R20, R21). |
 | `api/mappers.py` | Converts a validated `ChatCompletionRequest` into `RoutingRequest` and `ProviderRequest`, enforcing the message and image limits (R3, R21). |
 | `api/schemas/` | `chat.py`, `models.py`, `errors.py`, `health.py` (data-model §4). |
-| `api/errors.py` | Exception handlers that map domain and application errors to `ErrorResponse` and status codes. They never echo submitted values (R22), and they build a minimal record for authenticated requests that fail before the service runs. |
+| `api/errors.py` | Exception handlers that map domain and application errors (including `ChatFailed`, data-model §2.13) to `ErrorResponse` and status codes, and the request-limit error types raised by the mapper. They never echo submitted values (R22), and they build a minimal record for authenticated requests that fail before the service runs. No catch-all `Exception` handler is registered; the middleware owns unexpected errors (R20). |
 | `api/routes/` | `chat.py` (takes the raw `Request`: authenticate first, then read and validate the body with `ChatCompletionRequest.model_validate_json`, then map), `models.py`, `health.py`. |
 | `main.py` | `app = create_app()` for Uvicorn. |
 
@@ -265,10 +266,12 @@ POST /v1/chat/completions
          unless the wait would reach the deadline → retry same model (≤ retry_count)
        non-retryable → stop
        → ExecutionResult | ProviderError (504 if last was timeout, else 502)
- 8. compute cost from usage × registry prices (if usage present)
+ 8. compute the usage-based cost (if usage present): (prompt × input price + completion ×
+    output price) / 1,000,000 in Decimal, six decimals; "0.000000" for billing: free models
  9. assemble RoutingRecord (status, decision, attempts, provider_execution_status,
     provider_status_code, provider phase latency, operator-only policy_restricted_count)
-    and return it to the API layer (attached to the outcome or the raised error)
+    and return it to the API layer in ChatOutcome, or raise ChatFailed carrying it
+    (data-model §2.13)
 10. api: ChatCompletionResponse (+ intelliroute, provisional latency) and X-IntelliRoute-*
     headers, or ErrorResponse; record placed on request.state
 11. middleware, at http.response.start: latency_ms = now − t0; overhead_ms = latency_ms −
@@ -279,9 +282,11 @@ POST /v1/chat/completions
 ## Error handling strategy
 
 - **Domain errors are typed exceptions.** The api layer has one exception handler per type, each
-  producing an `ErrorResponse` with the mapping below. Stack traces are never returned. Anything
-  unexpected becomes `500 internal_error`, and the exception class is logged with the request ID
-  but no exception message.
+  producing an `ErrorResponse` with the mapping below; routing and provider failures from the
+  service arrive as `ChatFailed`, mapped by cause type (data-model §2.13). Stack traces are never
+  returned. Anything unexpected becomes `500 internal_error` **in the request middleware**, not
+  in a FastAPI `Exception` handler, which Starlette would run outside the middleware. Only the
+  exception class is logged, with the request ID; never its message (R20).
 - **Provider error messages are never passed to the client.** The client gets a generic message
   plus the request ID. The log gets `error_class` and `status_code` only.
 - **Configuration errors stop startup.** `create_app` raises during the lifespan, Uvicorn exits
@@ -481,6 +486,7 @@ src/intelliroute/
 │   └── schemas/{chat.py, models.py, errors.py, health.py}
 ├── application/
 │   ├── chat_service.py
+│   ├── outcomes.py          # ChatOutcome, ChatFailed (data-model §2.13)
 │   ├── retry.py
 │   └── records.py
 ├── domain/

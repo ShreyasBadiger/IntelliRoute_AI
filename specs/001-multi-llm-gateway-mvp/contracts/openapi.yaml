@@ -98,7 +98,10 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      description: Client API key. Only its SHA-256 hash is stored by the gateway.
+      description: >-
+        Client API key, sent as "Authorization: Bearer <key>". The scheme name is matched in any
+        letter case, followed by exactly one space and a non-empty key with no whitespace
+        (spec FR-002.1). Only the key's SHA-256 hash is stored by the gateway.
 
   headers:
     RequestId:
@@ -197,7 +200,7 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/ErrorResponse' }
     InternalError:
-      description: Unexpected internal failure (spec FR-009.2, `internal_error`). No stack traces or internal details.
+      description: Unexpected internal failure (spec FR-009.2, FR-009.5, `internal_error`). Produced by the request middleware with the request id header; no stack traces, exception messages, or internal details.
       headers: { X-IntelliRoute-Request-Id: { $ref: '#/components/headers/RequestId' } }
       content:
         application/json:
@@ -309,15 +312,15 @@ components:
         attempts: { type: integer, minimum: 1 }
         latency_ms: { type: number, description: 'Provisional gateway latency up to response assembly; the authoritative value is finalized by the middleware in the routing record' }
         provider_latency_ms: { type: number, description: 'Provider-execution phase: all attempts plus retry waits' }
-        estimated_cost_usd: { type: [string, 'null'], description: Decimal string; null when usage unavailable }
+        estimated_cost_usd: { type: [string, 'null'], description: 'Usage-based cost in USD: (prompt_tokens × input price + completion_tokens × output price) / 1,000,000, exact Decimal with exactly six decimal places (e.g. "0.002090"); "0.000000" for billing: free models (including mock); null when usage is unavailable. Distinct from the pre-routing estimate in routing_reason.' }
 
     ChatCompletionResponse:
       type: object
       required: [id, object, created, model, choices, intelliroute]
       properties:
-        id: { type: string }
+        id: { type: string, description: 'The provider response id when non-empty; otherwise "chatcmpl-" + the 26 characters of the request id after "req_" (spec FR-008.1)' }
         object: { const: chat.completion }
-        created: { type: integer }
+        created: { type: integer, description: 'Gateway wall-clock time (Unix seconds) when the response is assembled' }
         model: { type: string, description: Public registry id of the model that actually served the request (equals intelliroute.selected_model); provider model strings are never exposed }
         choices:
           type: array

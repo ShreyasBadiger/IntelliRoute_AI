@@ -396,6 +396,19 @@ alternatives that were rejected.
     `success_callback` and `failure_callback`);
   - sets the `LiteLLM` loggers to `WARNING`;
   - keeps the gateway's own JSON formatter as the only root handler.
+
+  **Offline LiteLLM** (implemented in Phase 5; documented by Phase 6 readiness finding L5):
+  before `litellm` is first imported, `infrastructure/llm/litellm_executor.py` sets
+  `LITELLM_LOCAL_MODEL_COST_MAP=True` and `LITELLM_OFFLINE_MODE=true` (with `setdefault`, so an
+  operator can still override them), and `tests/conftest.py` sets the same defaults for every
+  test process.
+  - Without them, LiteLLM 1.116 starts a background fetch of its remote model-cost map when it
+    is imported, through its Rust core, which the test network guard (R18) can't intercept.
+    Offline mode also stops its other self-initiated downloads: tokenizers, catalogs, and remote
+    settings.
+  - The gateway needs none of these: prices come from configuration (FR-010.6), and the only
+    outbound calls are to operator-configured provider endpoints. Neither setting disables TLS
+    or affects provider calls.
 - **Rationale**: Principle II forbids prompt or response content in logs. LiteLLM's verbose and
   debug logging can print full request payloads.
 
@@ -485,7 +498,8 @@ alternatives that were rejected.
 - **Decision**: A `conftest.py` fixture applies to every test automatically (autouse). It patches
   `socket.socket.connect` to raise an error for any non-loopback address, and it clears provider
   credential environment variables. The LiteLLM adapter test uses `mock_response`, so it needs
-  no network access.
+  no network access. The socket guard can't see LiteLLM's own Rust-level downloads, so those are
+  turned off with LiteLLM's offline settings instead (R13, `tests/conftest.py`).
 - **Rationale**: Proves SC-010 and NFR-010 ("no outbound network to providers") without adding
   `pytest-socket` as a dependency. The OpenAI SDK compatibility test (SC-001a) passes an
   `httpx.AsyncClient(transport=ASGITransport(app))` as the SDK's `http_client`. Its traffic stays
@@ -530,6 +544,32 @@ alternatives that were rejected.
     is pure gateway processing.
   - Only after passing the response on does it write the single `routing_decision` event, so the
     write itself is neither measured nor delays the client.
+  - **One clock** (Phase 6 readiness finding L6): `create_app` builds a single `Clock` instance
+    and passes it to both the middleware and `RetryPolicy`. The request deadline
+    (`t0 + total_deadline_s`, computed in the chat route) and the retry policy's time checks
+    therefore always use the same timebase, including in tests that inject a fake clock.
+- **Decision (unexpected errors)**, owner-approved 2026-12-31 (Phase 6 readiness finding H1,
+  option A): the middleware also owns unexpected exceptions, because Starlette runs a
+  catch-all `Exception` handler in `ServerErrorMiddleware`, *outside* this middleware. Such a
+  handler would skip the request-id header and the record, and the exception would reach
+  uvicorn's traceback logging. So no `Exception`/500 handler is registered with FastAPI.
+  Instead, `RequestContextMiddleware` catches any exception that isn't the body-limit signal
+  (that still becomes 413, unchanged):
+  - **Before the response starts**: it sends a sanitized 500 `internal_error` envelope with the
+    request id header. If a `ClientContext` is on the request state (the request was
+    authenticated), it replaces any record left on the state with
+    `RoutingRecord.minimal(request_id, client_id, internal_error, requested_model)`, where
+    `requested_model` is the value the chat route stored on the state after parsing, or `""`.
+    It finalizes that record through the normal `http.response.start` path, so exactly one
+    `routing_decision` is emitted. Unauthenticated requests get no record.
+  - **After the response has started**: it sends nothing more (a second response start is
+    impossible). The record already finalized at `http.response.start` is emitted once,
+    unchanged.
+  - **Either way** it logs one `request_failed` event with only `error_class` (the exception's
+    class name) and `response_started`, never the exception message, arguments, traceback,
+    credentials, or request content. The exception is not re-raised, so the ASGI server never
+    logs it. One flag guards the response start and another the record emission, so there are
+    no duplicate sends and no duplicate records.
   - The application layer assembles the record (status, decision, usage, cost, attempts). It
     never emits it.
   - The body field `intelliroute.latency_ms` is built during response assembly, before `t1`, so

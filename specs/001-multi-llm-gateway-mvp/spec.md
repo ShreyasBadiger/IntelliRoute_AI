@@ -170,6 +170,33 @@ Controlled amendment approved by the project owner: free-tier LLM APIs for portf
   policies, sends a few synthetic requests one at a time, never prints credentials, and fails
   safely when credentials are missing (owner-approved 2026-12-31, analysis finding C1, Option A).
 
+### Session 2026-12-31 (Phase 6 readiness decisions)
+
+Owner-approved answers to the Phase 6 readiness analysis (findings H1, M1, L3, L4).
+
+- Q: What happens when an unexpected internal error occurs while a request is being handled? →
+  A: The request middleware handles it inside the request lifecycle (H1, option A). If no
+  response has started, the client gets a sanitized HTTP 500 `internal_error` envelope with the
+  request id header, and an authenticated request produces exactly one routing record with
+  status `internal_error`. Only safe metadata (exception class name, whether the response had
+  started) is logged; never the exception message, credentials, or request content. If the
+  response has already started, nothing more is sent, the already-finalized record is emitted
+  once, and the failure is logged with the same safe metadata. The 413 body limit is unaffected
+  (FR-009.2, FR-009.5).
+- Q: How is the cost in response metadata and routing records calculated? → A: From reported
+  usage, with exact decimal arithmetic: (prompt tokens × input price + completion tokens × output
+  price) ÷ 1,000,000, shown with exactly six decimal places. It is distinct from the pre-routing
+  estimate in the routing reason (FR-005.7). Models with `billing: free`, including mock models
+  that carry synthetic prices for ranking tests, always report `0.000000`, because they never
+  incur charges (FR-007.1, FR-010.5).
+- Q: Which `Authorization` header formats are accepted? → A: The `Bearer` scheme in any letter
+  case, exactly one space, then a non-empty key with no whitespace. Anything else is a 401
+  (FR-002.1).
+- Q: Where do a chat response's `id` and `created` come from? → A: `id` is the provider's
+  response id when it supplies a non-empty one, otherwise `chatcmpl-` followed by the 26
+  characters of the request id after its `req_` prefix. `created` is the gateway's wall-clock
+  time, in Unix seconds, when the response is assembled (FR-008.1).
+
 ## User Scenarios & Testing *(mandatory)*
 
 **Actors**
@@ -554,7 +581,9 @@ confirm that each produces exactly one structured routing record with all requir
 **FR-002 — API Authentication**
 
 - **FR-002.1**: System MUST require an API key on every request to every endpoint except the
-  health endpoint, supplied as a bearer credential.
+  health endpoint, supplied as a bearer credential: an `Authorization` header whose value is the
+  scheme `Bearer` (any letter case), exactly one space, and a non-empty key containing no
+  whitespace. Any other form is treated as a missing key.
 - **FR-002.2**: System MUST reject requests with a missing, unknown, or disabled key with an
   authentication error before classification, routing, or any provider call. All three cases MUST
   return an identical response body, apart from the request identifier, so a caller can't tell
@@ -773,7 +802,11 @@ confirm that each produces exactly one structured routing record with all requir
   - provider execution status: the outcome of the final provider attempt (`succeeded`,
     `timeout`, `transient_error`, `permanent_error`, `malformed_response`, or `not_executed`),
     plus the provider's HTTP status code when available;
-  - estimated cost when token usage is available;
+  - estimated cost when token usage is available: (prompt tokens × input price + completion
+    tokens × output price) ÷ 1,000,000 in exact decimal arithmetic, serialized with exactly six
+    decimal places. This usage-based cost is distinct from the pre-routing estimate shown in the
+    routing reason (FR-005.7). Models with `billing: free` always report `0.000000`; that
+    includes mock models, whose synthetic prices only exercise cost ranking (FR-010.5);
   - execution status (`success`, `invalid_request`, `model_not_found`, `unsupported_capability`,
     `no_eligible_model`, `no_available_models`, `provider_timeout`, `provider_error`,
     `internal_error`).
@@ -836,7 +869,10 @@ confirm that each produces exactly one structured routing record with all requir
 
 - **FR-008.1**: System MUST return the selected model's reply in OpenAI-compatible
   chat-completion response format, including identifier, creation time, model, choices
-  (message and finish reason), and usage when available. The provider's `finish_reason` is passed
+  (message and finish reason), and usage when available. The identifier is the provider's
+  response id when it supplies a non-empty one, otherwise `chatcmpl-` followed by the request
+  id's 26 characters after `req_`. The creation time is the gateway's wall-clock time (Unix
+  seconds) when the response is assembled. The provider's `finish_reason` is passed
   through unchanged, including `length` and `content_filter`. Such responses are still successful
   (HTTP 200), so clients can tell when output was truncated or filtered.
 - **FR-008.2**: The `model` field in the response MUST be the public registry identifier of the
@@ -900,7 +936,12 @@ confirm that each produces exactly one structured routing record with all requir
   - The number of attempts MUST be recorded in routing metadata.
 - **FR-009.5**: Error responses MUST NOT expose stack traces, provider credentials, raw provider
   internals, or submitted values, including the `user` field. Validation errors name the
-  offending field in `param` but never echo its value.
+  offending field in `param` but never echo its value. An unexpected internal error is handled
+  inside the request lifecycle by the request middleware: if no response has started, it
+  returns a sanitized 500 `internal_error` with the request id header and, for an authenticated
+  request, exactly one `internal_error` routing record. If the response has already started,
+  nothing more is sent and the existing record is emitted once. Either way only the exception
+  class name is logged, never its message, credentials, or request content.
 
 **FR-010 — Model Configuration**
 

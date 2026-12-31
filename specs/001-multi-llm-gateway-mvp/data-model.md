@@ -251,7 +251,7 @@ The per-request metadata from FR-007.
 | `provider_latency_ms` | `float` | always (0 if never executed). The whole provider-execution phase: all attempts plus retry waits. |
 | `overhead_ms` | `float` | always. Set by the middleware: `latency_ms − provider_latency_ms`. |
 | `usage` | `TokenUsage or None` | when the provider reports it |
-| `estimated_cost_usd` | `str (Decimal) or None` | when usage is known |
+| `estimated_cost_usd` | `str (Decimal) or None` | when usage is known. Usage-based: `(usage.prompt_tokens × input_price_per_mtok + usage.completion_tokens × output_price_per_mtok) / 1_000_000` in exact `Decimal`, serialized with exactly six decimal places (`Decimal("0.000001")`, `ROUND_HALF_EVEN`, formatted with `"f"`, as in §2.8). It is `"0.000000"` for models with `billing: free`, including mock models with synthetic prices (spec FR-007.1, FR-010.5). Distinct from the pre-routing estimate in `routing_reason` (§2.7, §2.8). |
 | `status` | `ExecutionStatus` | always |
 
 Must never contain prompt content, response content, API keys, key hashes, `api_key_env`
@@ -295,8 +295,8 @@ executing ⟲ same model; retry only retryable errors; attempts ≤ 1 + retry_co
    ├─ success → status=success
    ├─ timeout on final attempt → status=provider_timeout
    └─ other failure → status=provider_error
-(any unexpected exception) → status=internal_error (500)
-   │
+(any unexpected exception) → status=internal_error (500), handled by the request middleware
+   (spec FR-009.5): sanitized 500 if no response has started; exactly one record
 response prepared → middleware sets latency_ms and overhead_ms → emits routing_decision
 ```
 
@@ -320,6 +320,33 @@ relies on object identity). `messages` are counted only through `domain/tokens.p
 
 The per-attempt timeout is passed to `ModelExecutor.execute(model, request, timeout_s)` as a
 separate argument (research R2).
+
+### 2.13 `ChatOutcome` and `ChatFailed` (application layer; `application/outcomes.py`)
+
+The application service's two results (Phase 6 readiness finding M2). The module imports only
+`intelliroute.domain` and `application/records.py`; the API layer imports it. Nothing in
+`application` imports `api`, so there is no dependency cycle.
+
+| Type | Fields | Meaning |
+|------|--------|---------|
+| `ChatOutcome` | `result: ExecutionResult`, `record: RoutingRecord`, `selected: ModelDefinition` | Success. The route builds the response from `result` and `selected` (public id, provider), and puts `record` on the request state. |
+| `ChatFailed` (exception) | `status: ExecutionStatus`, `record: RoutingRecord`, `cause: RoutingError or ProviderError or None` | A routing or provider failure, with its fully assembled record. `cause` is already sanitized: domain errors carry only the caller's requested id or capability names, and `ProviderError` carries no provider text (research R12). `cause` is `None` only when the deadline passed before any attempt. |
+
+The service raises `ChatFailed` for every **expected** failure. Unexpected exceptions are not
+wrapped; they propagate to the middleware (spec FR-009.5). The API exception handler (T063) maps
+`ChatFailed` to HTTP using the cause type first, because `no_eligible_model` has two statuses:
+
+| `cause` | `status` | HTTP | `code` |
+|---------|----------|------|--------|
+| `NoAvailableModelsError` | `no_available_models` | 503 | `no_available_models` |
+| `ModelNotFoundError` | `model_not_found` | 404 | `model_not_found` |
+| `NoAuthorizedModelsError` | `no_eligible_model` | 403 | `no_eligible_model` |
+| `UnsupportedCapabilityError` | `unsupported_capability` | 422 | `unsupported_capability` |
+| `NoEligibleModelError` | `no_eligible_model` | 503 | `no_eligible_model` |
+| `ProviderError` or `None` | `provider_timeout` | 504 | `provider_timeout` |
+| `ProviderError` | `provider_error` | 502 | `provider_error` |
+
+`provider_timeout` versus `provider_error` comes from `ExecutionOutcome.status` (research R12).
 
 ---
 
