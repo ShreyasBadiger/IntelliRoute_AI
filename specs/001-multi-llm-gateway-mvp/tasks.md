@@ -725,13 +725,13 @@ package the app.
 - [ ] T073 Audit test coverage against the spec. Every acceptance scenario (US1–US6), every Edge Cases bullet, every FR-009.2 row (including 413), the four NFR-014 checks, and SC-002, SC-003, SC-005, SC-007, SC-008, and SC-010 must map to at least one automated test. Add a `# covers: US3-7, FR-009.2/404, …` comment to each test, and write the missing tests in the existing files under `tests/unit/`, `tests/integration/`, and `tests/contract/`. Outcome: no uncovered automatable acceptance criterion. Depends on T045, T062, T065–T067, T070–T072, T086.
 - [ ] T074 Validate error handling and authentication **manually**, against a running server (`uv run uvicorn intelliroute.main:app`), using quickstart scenarios S2, S8, S9, and S13–S19, **including S16b** (malformed JSON with no key, an invalid key, and a valid key: 401, 401, and 400 plus one `routing_decision` event, confirming authentication happens before JSON parsing, research R21). Fix any deviation from spec FR-001.8, FR-002, and FR-009. The automated suites (`tests/integration/test_errors.py`, `tests/integration/test_auth.py`) are already audited by T073 and run by T075, so they aren't repeated here (analysis finding D1). Depends on T073.
 - [ ] T075 Run the formatting, lint, and test gates over `src/intelliroute/`, `tests/`, and `scripts/`:
-  - `uv run ruff format .`;
+  - `uv run ruff format .` (apply formatting), followed by `uv run ruff format --check .` (the plan.md quality gate; must report no changes);
   - `uv run ruff check .`;
   - `uv run mypy src` (strict);
   - `uv run mypy scripts/live_smoke.py`, under the same strict `[tool.mypy]` settings, which aren't weakened or overridden for the script;
   - `uv run pytest` (the full default suite, including the integration suites from T074's scope; it never executes the manual script's real provider path).
 
-  Fix every finding. Outcome: all five exit 0. Depends on T073, T087.
+  Fix every finding. Outcome: `ruff format --check`, `ruff check`, both mypy runs, and `pytest` all exit 0. Depends on T073, T087.
 - [ ] T076 [P] Create the performance benchmark (research R20, SC-009):
   - `tests/fixtures/models.bench.yaml`: 20 `echo` mock models with 0 ms latency, across 4 policies;
   - `tests/perf/bench_overhead.py` (marker `perf`): 1 Uvicorn worker on loopback, 50 closed-loop clients, 500 warm-up and 10,000 measured requests, 3 runs. Overhead is the **middleware-finalized** `overhead_ms` from the captured `routing_decision` records: request arrival to response prepared, minus the provider phase, excluding the record write (spec SC-009). It reports p50, p95, and p99 plus the hardware, and asserts the median-run p95 ≤ 50 ms with 0 errors.

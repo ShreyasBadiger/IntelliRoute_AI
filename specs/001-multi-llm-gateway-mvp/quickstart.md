@@ -40,7 +40,7 @@ policy, and mock behavior (see `configuration.md` §1).
 ```powershell
 uv run ruff check .
 uv run mypy src
-uv run mypy scripts/live_smoke.py   # same strict settings; the manual script is type-checked, never run here
+uv run mypy scripts/live_smoke.py   # only after T087 has created the script; same strict settings; type-checked, never run here
 uv run pytest                       # unit + integration + contract + eval; no network, no credentials
 uv run pytest tests/eval -s         # SC-004/SC-005: prints confusion matrix, accuracy, per-class recall
 uv run pytest -m perf -s            # optional SC-009 benchmark (R20); gate only on reference hardware
