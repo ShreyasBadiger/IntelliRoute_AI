@@ -201,7 +201,7 @@ components:
       enum: [chat, structured_output, tool_calling, vision, advanced_reasoning, long_context]
     Provider:
       type: string
-      enum: [openai, anthropic, gemini, vllm, mock]
+      enum: [openai, anthropic, gemini, groq, openrouter, vllm, mock]
     DecidingFactor:
       type: string
       enum: [explicit_request, single_candidate, priority, cost_tiebreak, identifier_tiebreak]
@@ -366,6 +366,7 @@ components:
               properties:
                 input_per_mtok: { type: string }
                 output_per_mtok: { type: string }
+            billing: { type: string, enum: [free, paid], description: 'Configured billing tier (spec FR-010.5); informational, never a routing input' }
             available: { type: boolean }
             priorities:
               type: object

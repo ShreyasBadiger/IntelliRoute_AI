@@ -18,10 +18,17 @@ these tasks; they belong to the deferred feature
 [specs/002-gateway-observability/spec.md](../002-gateway-observability/spec.md). The approved
 deviations D-1 to D-4 are recorded in plan.md Complexity Tracking.
 
+**Amendment A1 (2026-12-31, free-tier providers)**: GroqCloud and OpenRouter are added as
+providers, with explicit paid-model authorization (spec FR-003.3, FR-003.4, FR-006.4, FR-010.5,
+FR-010.6; research R24). Task IDs are never renumbered, so the new tasks **T084–T087** are
+appended and placed in the phase where they run. T084 and T085 amend completed Phase 2 work and
+must finish before Phase 3. Pending tasks affected by the amendment carry an "(A1)" note.
+
 **Tests**: Required. The spec requires them (NFR-009, NFR-010, SC-003 to SC-010) and so does
 constitution Principle VI. Within each milestone, write the test tasks first and confirm they
 **fail** before starting the implementation tasks. No test may call a real or paid provider. The
-autouse network guard (T006) enforces this.
+autouse network guard (T006) enforces this. The only exception is the opt-in live smoke tests
+(marker `live`, T087), which never run by default.
 
 **Organization**: Phases follow the seven requested milestones. Milestones 1–2 are shared
 foundations, so they have no story label. Tasks in Milestones 3–6 carry the label of the spec
@@ -277,8 +284,42 @@ factory with the health endpoint. Every later milestone needs these.
 
   Depends on T028.
 
+### Amendment A1 — free-tier providers (foundational; appended IDs)
+
+- [ ] T084 Amend the completed Phase 2 code for the new providers and paid-model authorization (spec FR-003.3, FR-006.4, FR-010.5; research R24). Change only what the amendment requires:
+  - `src/intelliroute/domain/types.py`: add `Provider.GROQ = "groq"` and `Provider.OPENROUTER = "openrouter"`, and a new `BillingTier` enum (`free`, `paid`) (data-model.md §1);
+  - `src/intelliroute/domain/models.py`: add `ModelDefinition.billing` (data-model.md `ModelDefinition.billing`; default `paid`); a `free` model must have zero prices;
+  - `src/intelliroute/infrastructure/config/schemas.py`:
+    - `api_key_env` is required for `groq` and `openrouter` too;
+    - `ModelConfig.provider_model` must start with its provider's LiteLLM prefix (owner-approved; spec FR-006.4; research R24). Implement it as one provider → prefix constant (`openai/`, `anthropic/`, `gemini/`, `groq/`, `openrouter/`, `hosted_vllm/` for vllm, `mock/`), compared exactly (case-sensitive) on the text before the first `/`, with a non-empty identifier after it. It's validated during configuration loading (schema validation inside `load_configuration`) for every entry, enabled or disabled, before credentials are resolved. Check it after the existing per-model rules, so their error messages are unchanged. The error names the file, entry index, id, `provider_model`, and the expected prefix, never the configured value;
+    - `ModelConfig.billing` (`free`, `paid`, or omitted: omitted means `paid`, or `free` for `mock`). Reject `free` with a non-zero price, and `paid` on a `mock` model;
+    - `ModelsFile.free_only_policies` (default `[]`, ⊆ `policies`). Reject a paid model (explicit or by default) whose `allowed_policies` include a free-only policy, naming the entry, the id, and the policy (data-model.md §3.2);
+  - `src/intelliroute/infrastructure/config/loader.py`: map the resolved billing tier onto `ModelDefinition.billing`. No credential-resolution change: Groq and OpenRouter follow the existing optional and required rules;
+  - `.env.example`: add empty `GROQ_API_KEY=` and `OPENROUTER_API_KEY=`;
+  - `pyproject.toml`: register the `live` marker and change `addopts` to `"-m 'not perf and not live'"`;
+  - `tests/conftest.py`: add `GROQ_API_KEY` and `OPENROUTER_API_KEY` to the cleared credential variables. For tests marked `live` **only**, skip the network guard and credential clearing (research R18). Add a test-only key for a new `client-free-dev` client;
+  - `tests/fixtures/models.test.yaml`: add policy `free-dev`, listed in `free_only_policies`, and three free models allowed for it: `test-groq-free` (`groq/…`, `GROQ_API_KEY`), `test-openrouter-free` (`openrouter/…:free`, `OPENROUTER_API_KEY`), and `mock-free` (mock `echo`). Add `free-dev` to `models.empty.yaml`. Add `client-free-dev` (policies `[free-dev]`) to `clients.test.yaml`;
+  - update the tests whose expectations depend on the fixture's contents: `tests/integration/test_health.py` derives the unavailable count from the fixture instead of hardcoding it, and the `model_unavailable` list in `tests/unit/infrastructure/test_config_loader.py` includes the new keyless models.
+
+  Add tests:
+  - in `tests/unit/infrastructure/test_config_schemas.py`, one failing case each for: `api_key_env` missing for `groq` and for `openrouter`; a provider/prefix mismatch for each provider (including `provider: groq` with `openai/...`); a wrong-case prefix (`OpenAI/...`); a prefix with no model identifier (`groq/`); `free` with a non-zero price; `mock` declared `paid`; a paid model (explicit and by default) on a free-only policy; an undeclared `free_only_policies` entry. Also check that the prefix mismatch error contains the expected prefix but not the configured string; that the prefix constant has an entry for every `Provider` value; that a disabled model with a wrong prefix is still rejected; that valid Groq and OpenRouter entries are accepted; and that `:free` model strings aren't flagged as secrets;
+  - a preservation test: `config/models.yaml`, `config/models.mock.yaml`, and `tests/fixtures/models.test.yaml` pass schema validation unchanged (every existing `provider_model` already has the correct prefix);
+  - add `groq` and `openrouter` (undeclared, so optional) rows to the credential matrix in `tests/unit/infrastructure/test_config_loader.py`.
+
+  Outcome: `uv run pytest`, ruff, and mypy pass; the layering test is unchanged and passes; `uv run pytest --collect-only -m live` collects no default-suite tests. Depends on T029.
+- [ ] T085 Create the shipped free-tier registry `config/models.free.yaml` from contracts/configuration.md §1a: Groq, OpenRouter `:free`, and Gemini free-tier models plus `mock-general`, all `billing: free`, under the free-only policy `general`, with every provider optional. Comments say that identifiers, capabilities, and quotas are examples to verify against each provider's current documentation, and that free tiers are for non-confidential data. Extend `tests/unit/infrastructure/test_shipped_config.py`:
+  - `models.free.yaml` loads with `routing.yaml` and `clients.example.yaml` with no keys set: only `mock-general` is available, and the others are `credentials_missing`;
+  - with dummy values for `GEMINI_API_KEY`, `GROQ_API_KEY`, and `OPENROUTER_API_KEY` (set with monkeypatch), every model is available;
+  - every model is `billing: free`, and no paid model is reachable from any policy;
+  - `models.yaml` and `models.mock.yaml` still load (every `provider_model` has the right prefix);
+  - the usable-key scan still passes.
+
+  Depends on T084.
+
 **Checkpoint**: The app starts from YAML and environment variables, `/health` works, and the
-registry is loaded, validated, and has availability resolved. Routing work can begin.
+registry is loaded, validated, and has availability resolved. After Amendment A1 (T084–T085),
+Groq and OpenRouter models validate and resolve credentials, and paid-model authorization is
+enforced at startup. Routing work can begin.
 
 ---
 
@@ -397,7 +438,8 @@ LiteLLM adapter, error mapping, and same-model retries (spec FR-006, FR-009.4).
   Also check that `latency_ms` simulates slow responses, that a `timeout_s` shorter than `latency_ms` produces a `transient_timeout`, and that no credentials or network are used.
 - [ ] T047 [P] [US1] Write `tests/unit/infrastructure/test_litellm_error_mapping.py`. Cover every row of the research R12 table:
   - connection errors, timeouts and 408, 429, and 500/502/503/504/529 are retryable;
-  - 400/401/403/404/413/422, 501, 505, other statuses, and malformed responses (no choices, no message) are permanent.
+  - 400/401/403/404/413/422, 501, 505, other statuses, and malformed responses (no choices, no message) are permanent;
+  - (A1) 402 (for example OpenRouter's "insufficient credits") is permanent and carries no retry, and Groq- and OpenRouter-style 429 errors with a `Retry-After` header map to `transient` with `retry_after_s` set (research R12, R24).
 
   Also cover `Retry-After` parsing: seconds, an HTTP date, and missing or unparseable values give `None`; negative values clamp to 0. Check that the `ProviderError` only carries `error_class`, `status_code`, and `retry_after_s`, never provider message text.
 - [ ] T048 [P] [US1] Write `tests/integration/test_litellm_adapter.py`, exercising the real `LiteLLMExecutor` through LiteLLM `mock_response=` with no network access:
@@ -406,7 +448,8 @@ LiteLLM adapter, error mapping, and same-model retries (spec FR-006, FR-009.4).
   - `timeout` equals the `timeout_s` argument the caller passed;
   - `api_key` is read at call time from the environment variable named in `ModelDefinition.execution`;
   - the response is normalized to `ExecutionResult`, with `tool_calls` passed through unchanged;
-  - after `harden_litellm()`, `suppress_debug_info` is True and `success_callback`/`failure_callback` are empty (research R13).
+  - after `harden_litellm()`, `suppress_debug_info` is True and `success_callback`/`failure_callback` are empty (research R13);
+  - (A1) for `groq` and `openrouter` models, `acompletion` receives the configured `provider_model` unchanged (`groq/…`, `openrouter/…:free`), the `api_key` read from `GROQ_API_KEY` or `OPENROUTER_API_KEY`, `api_base=None`, and the same retry-disabling arguments, and the mocked response is normalized like any other provider's (research R24).
 - [ ] T049 [P] [US1] Write `tests/unit/application/test_retry.py` (spec FR-006.3 and FR-009.4; research R2). Construct `RetryPolicy` from **plain values** only (`retry_count`, `backoff_base_s`, and a fake `Clock` whose `sleep` advances virtual time and records each wait); the absolute `deadline` is passed to each `run(call, deadline, attempt_timeout_s)` call, never to the constructor. This keeps every test deterministic and instant. Never import or build `Settings`. Use a scripted fake executor call, plus the mock behaviors from T046 where noted:
   - **retry budget**: with `retry_count` 0, 1, or 2, a retryable error gives exactly `retry_count + 1` attempts. A non-retryable error (authentication, authorization, invalid request, unsupported, or permanent) gives 1 attempt;
   - **retryable classes**: connection errors (`connection_error`), timeouts, rate limits (`rate_limited`), and retryable 5xx are each retried;
@@ -430,10 +473,11 @@ LiteLLM adapter, error mapping, and same-model retries (spec FR-006, FR-009.4).
   - async `litellm.acompletion(model=provider_model, messages, api_key, api_base, timeout=timeout_s, num_retries=0, max_retries=0, user=request.user, **request.params)`. Neither LiteLLM nor the provider SDK client retries, so the application `RetryPolicy` stays the single retry mechanism (approved deviations D-2 and D-3);
   - normalizes the response, measures `attempt_latency_ms` (data-model.md `ExecutionResult.attempt_latency_ms`) for the attempt, and maps exceptions with the research R12 table (connection errors, timeouts, 429, and retryable 5xx are retryable errors; everything else is permanent), keeping the mapping in one table;
   - extracts `Retry-After` into `ProviderError.retry_after_s` when the response headers are available;
-  - never logs content or the `user` value.
+  - never logs content or the `user` value;
+  - (A1) contains no provider-specific branches: every provider, Groq and OpenRouter included, is called the same way with the configured `provider_model`, `api_key`, and `api_base` (research R24).
 
-  Makes T047 and T048 pass. Depends on T013.
-- [ ] T052 [US1] Implement `CompositeExecutor` in `src/intelliroute/infrastructure/llm/composite_executor.py`. It dispatches by `ModelDefinition.provider` (`mock` → mock executor, anything else → LiteLLM executor), driven only by configuration (spec NFR-014, check 4). Add the dispatch test to `tests/unit/infrastructure/test_mock_executor.py`. Depends on T050, T051.
+  Makes T047 and T048 pass. Depends on T013, T084.
+- [ ] T052 [US1] Implement `CompositeExecutor` in `src/intelliroute/infrastructure/llm/composite_executor.py`. It dispatches by `ModelDefinition.provider` (`mock` → mock executor, anything else → LiteLLM executor), driven only by configuration (spec NFR-014, check 4). Add the dispatch test to `tests/unit/infrastructure/test_mock_executor.py`, with (A1) a case for every non-mock `Provider` value, `groq` and `openrouter` included, so a future enum value can't be missed silently. Depends on T050, T051.
 - [ ] T053 [P] [US1] Implement `RetryPolicy(retry_count: int, backoff_base_s: float, clock: Clock)` in `src/intelliroute/application/retry.py` (research R2). It stores no deadline: the absolute request deadline, computed once at the API boundary (T064), arrives only through `run`. All arguments are plain values or domain ports, injected by the composition root (`api/app.py`), and the module never imports `Settings` or any infrastructure module (analysis finding I4). `run(call: Callable[[float], Awaitable[ExecutionResult]], deadline: float, attempt_timeout_s: float) -> ExecutionOutcome(result | error, attempts, provider_execution_status, provider_status_code, provider_phase_ms)`:
   - retries only retryable errors (the `transient_timeout` and `transient` categories), on the same model, at most `retry_count` times;
   - waits `max(backoff_base_s × 2^(n−1), retry_after_s)` before retry *n*, counted against the deadline;
@@ -601,11 +645,11 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
   Depends on T064.
 - [ ] T066 [P] [US1] Write `tests/contract/test_openapi_contract.py`. Load `specs/001-multi-llm-gateway-mvp/contracts/openapi.yaml` with PyYAML and assert that real responses from the chat, error, model-list, and health endpoints contain every `required` field with the declared enum values and nullability. No new dependency. Depends on T064.
 - [ ] T067 [P] [US1] Write `tests/contract/test_openai_sdk_compat.py` (SC-001a). Create an `openai.AsyncOpenAI(base_url="http://testserver/v1", api_key=<test key>, http_client=httpx.AsyncClient(transport=ASGITransport(app)))` and run `chat.completions.create(model="auto", ...)` and `models.list()`. Each documented error status must raise the SDK's standard exception class: `AuthenticationError` 401, `BadRequestError` 400, `NotFoundError` 404, `UnprocessableEntityError` 422, `PermissionDeniedError` 403, the generic `APIStatusError` for 413, and `InternalServerError` for 5xx. The traffic stays in-process. Depends on T064.
-- [ ] T068 [P] [US1] Define `ModelList` and `ModelInfo` in `src/intelliroute/api/schemas/models.py`, citing data-model.md `ModelInfo` fields; never `provider_model`, `api_key_env`, or `api_base`. Depends on T008.
+- [ ] T068 [P] [US1] Define `ModelList` and `ModelInfo` in `src/intelliroute/api/schemas/models.py`, citing data-model.md `ModelInfo` fields, including (A1) `billing`; never `provider_model`, `api_key_env`, or `api_base`. Depends on T008, T084.
 - [ ] T069 [US1] Implement `GET /v1/models` (authenticated, spec FR-001.5) in `src/intelliroute/api/routes/models.py`, using `registry.authorized_for(client.policies)`. Register it in `api/app.py`. Depends on T057, T063 (the 401 error envelope), and T068.
 - [ ] T070 [P] [US1] Write `tests/integration/test_models_endpoint.py`:
   - only authorized models are listed, and the restricted count isn't exposed;
-  - entries include availability and priorities;
+  - entries include availability, priorities, and (A1) `billing`;
   - no credential references or provider strings appear;
   - 401 without a key.
 
@@ -647,8 +691,21 @@ Quickstart S1–S19 behave as documented against `config/models.mock.yaml`.
 
   Depends on T064.
 
+### Amendment A1 — free-tier providers, mocked end to end
+
+- [ ] T086 [P] [US4] Write `tests/integration/test_free_tier_providers.py` (spec US4 scenarios 8–10, FR-003.3, FR-006.4, FR-010.5; research R24). Use `app_factory` with `models.test.yaml` and `litellm.acompletion` patched to a recording stub, so there is no network access:
+  - with dummy `GROQ_API_KEY` and `OPENROUTER_API_KEY` values (set with monkeypatch), explicit requests for `test-groq-free` and `test-openrouter-free` return 200. The stub sees the prefixed `provider_model` and the matching key, `intelliroute.provider` is `groq` or `openrouter`, and `/v1/models` shows `billing: free`;
+  - the stub raising a rate-limit error with `Retry-After` is retried on the **same** model (then succeeds, or ends in 502 `provider_error`); an authentication error (401) and a 402 are not retried (`attempts == 1`, 502);
+  - without the keys, both models are `credentials_missing`: an explicit request gets 503 `no_eligible_model`, and the stub is never called;
+  - **no paid fallback**: with a temporary models file in which `free-dev` is free-only and its free models are all unavailable while paid models exist under other policies, `client-free-dev` gets 503 `no_eligible_model` for `model: "auto"`. No paid model is selected or called, and the routing record shows no paid model;
+  - a paid model on a free-only policy, or a `provider_model` with the wrong prefix, makes lifespan startup fail and names the entry and field (US4 scenario 10);
+  - using the shared helper, the dummy key values never appear in logs, records, headers, or response bodies.
+
+  Depends on T064, T069, T084.
+
 **Checkpoint**: All six user stories work end to end against mock providers. The automated suite
-passes with no credentials and no network access.
+passes with no credentials and no network access. (A1) Groq and OpenRouter are verified through
+mocked LiteLLM calls only.
 
 ---
 
@@ -657,7 +714,7 @@ passes with no credentials and no network access.
 **Purpose**: Complete the test coverage, run the quality gates, write the documentation, and
 package the app.
 
-- [ ] T073 Audit test coverage against the spec. Every acceptance scenario (US1–US6), every Edge Cases bullet, every FR-009.2 row (including 413), the four NFR-014 checks, and SC-002, SC-003, SC-005, SC-007, SC-008, and SC-010 must map to at least one automated test. Add a `# covers: US3-7, FR-009.2/404, …` comment to each test, and write the missing tests in the existing files under `tests/unit/`, `tests/integration/`, and `tests/contract/`. Outcome: no uncovered automatable acceptance criterion. Depends on T045, T062, T065–T067, T070–T072.
+- [ ] T073 Audit test coverage against the spec. Every acceptance scenario (US1–US6), every Edge Cases bullet, every FR-009.2 row (including 413), the four NFR-014 checks, and SC-002, SC-003, SC-005, SC-007, SC-008, and SC-010 must map to at least one automated test. Add a `# covers: US3-7, FR-009.2/404, …` comment to each test, and write the missing tests in the existing files under `tests/unit/`, `tests/integration/`, and `tests/contract/`. Outcome: no uncovered automatable acceptance criterion. Depends on T045, T062, T065–T067, T070–T072, T086.
 - [ ] T074 Validate error handling and authentication **manually**, against a running server (`uv run uvicorn intelliroute.main:app`), using quickstart scenarios S2, S8, S9, and S13–S19, **including S16b** (malformed JSON with no key, an invalid key, and a valid key: 401, 401, and 400 plus one `routing_decision` event, confirming authentication happens before JSON parsing, research R21). Fix any deviation from spec FR-001.8, FR-002, and FR-009. The automated suites (`tests/integration/test_errors.py`, `tests/integration/test_auth.py`) are already audited by T073 and run by T075, so they aren't repeated here (analysis finding D1). Depends on T073.
 - [ ] T075 Run the formatting, lint, and test gates over `src/intelliroute/` and `tests/`: `uv run ruff format .`, `uv run ruff check .`, `uv run mypy src` (strict), and `uv run pytest` (the full default suite, including the integration suites from T074's scope). Fix every finding. Outcome: all four exit 0. Depends on T073.
 - [ ] T076 [P] Create the performance benchmark (research R20, SC-009):
@@ -691,9 +748,10 @@ package the app.
   - the `required`/`optional` credential policy;
   - how to generate an API key of at least 128 bits and its SHA-256 hash, and that key rotation is out of scope;
   - which files must never be committed;
-  - how to run in mock-only mode.
+  - how to run in mock-only mode;
+  - (A1) how to develop without paid subscriptions using `config/models.free.yaml`: getting free-tier keys for Gemini (AI Studio), GroqCloud, and OpenRouter; the `billing` label and `free_only_policies`; that identifiers, capabilities, and quotas must be checked against each provider's current documentation; that free tiers are for non-confidential data only; and how to run the optional live tests (`uv run pytest -m live`).
 
-  Make sure `.env.example` and `config/*.yaml` match it. Depends on T024.
+  Make sure `.env.example` and `config/*.yaml` match it. Depends on T024, T085.
 - [ ] T081 [P] Write `docs/architecture.md`. Cover:
   - the layers and the dependency rule, including API-to-domain conversion in `api/mappers.py`, and how `tests/unit/test_layering.py` enforces it;
   - the routing workflow and eligibility steps 0–5;
@@ -704,6 +762,12 @@ package the app.
   - the key decisions, approved deviations D-1 to D-4, and trade-offs (summarized from plan.md, linking research.md).
 
   Depends on T064.
+- [ ] T087 [P] Write the optional live smoke tests in `tests/live/__init__.py` and `tests/live/test_live_providers.py` (marker `live`; spec NFR-010; research R18, R24):
+  - one test each for Gemini, Groq, and OpenRouter, each skipped when its key variable is unset;
+  - each builds the app from `config/models.free.yaml` and `config/routing.yaml`, plus a temporary clients file holding a key generated inside the test, and sends one explicit request with a tiny non-confidential prompt and `max_tokens` ≤ 16;
+  - each asserts 200, `intelliroute.provider`, and that the selected model is `billing: free`. A provider 429 that ends as 502 skips the test (free-tier quota) instead of failing it. Content is never asserted.
+
+  Outcome: `uv run pytest` collects none of these tests, and `uv run pytest -m live` runs only them. Never run in CI. Depends on T064, T085.
 - [ ] T082 Run the full quickstart validation (`specs/001-multi-llm-gateway-mvp/quickstart.md` §1–6): install, the automated gates, local run with S1–S19 (including S16b, the malformed-JSON authentication-order check), the Docker check, `uv run pytest tests/eval -s`, and `uv run pytest -m perf -s` on reference hardware.
 
   **Manual routing-explanation review (SC-006; analysis finding G5)**: pick 10 routed requests from the evaluation dataset that cover all four classifications, at least one cost tie-break, one identifier tie-break, one explicit request, and one request where models were excluded. A reviewer who has not read the code confirms, from each `intelliroute.routing_reason` alone, why that model was selected. Record each sample's request id, reason, and verdict. The criterion passes only if all 10 are confirmed.
@@ -714,7 +778,8 @@ package the app.
   - the layering test passes, including the `intelliroute.api` prohibitions;
   - LiteLLM hardening is applied, and every LiteLLM call passes `num_retries=0` and `max_retries=0` (approved deviation D-3);
   - the approved deviations D-1 to D-4 in plan.md Complexity Tracking are still within their stated conditions;
-  - Principle V phased-adoption conditions 1–3 are met (condition 4 is enforced up front by Pre-Implementation Gate G1, not by this task).
+  - Principle V phased-adoption conditions 1–3 are met (condition 4 is enforced up front by Pre-Implementation Gate G1, not by this task);
+  - (A1) no shipped configuration lets a free-only policy reach a paid model; every `provider_model` has its provider's prefix; the default `uv run pytest` collects no `live` tests.
 
   Depends on T082.
 
@@ -755,18 +820,27 @@ Phase 1 Setup (M1a)
 - Order: domain types → domain services → application → infrastructure adapters → API.
 - A milestone is complete only when its **Independent Test** command passes.
 
+### Amendment A1 task dependencies
+
+- T084 (after T029) → T085. Both finish **before Phase 3 starts**, because the routing and
+  execution tasks use the amended `Provider` enum and `ModelDefinition.billing`.
+- T051 and T068 depend on T084. T080 depends on T085.
+- T086 [US4] runs with the other Phase 6 tests (after T064, T069, T084). T073 depends on it.
+- T087 (Phase 7, opt-in only) runs after T064 and T085. Nothing depends on it, and T082 doesn't
+  run it.
+
 ---
 
 ## Parallel Opportunities
 
 - **Phase 1**: T005, T006, and T007 run in parallel once T004 is done.
-- **Phase 2**: T008 first; then T009, T011, T015, T016, T019, and T025 in parallel; then T010, T012, and T026 in parallel; then T013 (after T010 and T011 are complete); then T014, T017, and T018 in parallel.
+- **Phase 2**: T008 first; then T009, T011, T015, T016, T019, and T025 in parallel; then T010, T012, and T026 in parallel; then T013 (after T010 and T011 are complete); then T014, T017, and T018 in parallel. (A1) After T029: T084, then T085.
 - **Phases 3–4 and Phase 5 are independent tracks** after Phase 2. One developer can build classification and routing while another builds the executors and retry.
 - **Phase 3**: tests T030, T031, and T032 together; then T033 and T035 together.
 - **Phase 4**: tests T037, T038, and T039 together; then T041, T042, and T043 together.
 - **Phase 5**: tests T046–T049 together; then T050, T051, and T053 together.
-- **Phase 6**: T054, T055, T058, T059, T062, and T068 can all start once their dependencies are done; after T064, the test tasks T065, T066, T067, T071, and T072 run together.
-- **Phase 7**: T076–T081 run in parallel.
+- **Phase 6**: T054, T055, T058, T059, T062, and T068 can all start once their dependencies are done; after T064, the test tasks T065, T066, T067, T071, T072, and (A1) T086 run together.
+- **Phase 7**: T076–T081 and (A1) T087 run in parallel.
 
 ## Parallel Example: Milestone 4 (US3 Routing Engine)
 
@@ -831,6 +905,8 @@ milestone, with the milestone's Independent Test output in the description.
     accuracy assertion;
   - the other unresolved `checklists/gateway.md` items don't block any task.
 - The `[P]` tasks touch different files and have no unfinished dependencies.
-- No test may call a real provider. Any test that needs network access is a defect.
+- No test may call a real provider. Any test that needs network access is a defect. The only
+  exception is the opt-in `live` smoke tests (T087), which are excluded by default and call only
+  `billing: free` models.
 - No-leak assertions (prompt, `user`, key, and hash markers) always use the shared helper
   `tests/support/assertions.py` (T029) instead of repeating the checks.

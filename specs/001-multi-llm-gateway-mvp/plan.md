@@ -47,7 +47,7 @@ middleware finalizes its latency and overhead after the response is prepared, an
 structured `routing_decision` log event. Routing metadata is also returned in `X-IntelliRoute-*`
 headers and an `intelliroute` field in the response body. The domain layer contains all routing
 logic and imports no FastAPI, LiteLLM, Pydantic, API, or infrastructure module. Research
-decisions R1–R23 are in [research.md](./research.md).
+decisions R1–R24 are in [research.md](./research.md).
 
 ## Technical Context
 
@@ -194,7 +194,7 @@ No new violations were introduced.
 | `infrastructure/security/key_store.py` | `ApiKeyStore.authenticate(raw_key) -> ClientContext or None`, which rejects keys shorter than 22 characters before hashing (R9). |
 | `infrastructure/llm/litellm_executor.py` | Calls `litellm.acompletion` with `num_retries=0` and `max_retries=0`, normalizes responses, maps exceptions and `Retry-After` (R12), hardens LiteLLM settings (R13). |
 | `infrastructure/llm/mock_executor.py` | Deterministic mock behaviors, including slow, connection-error, retryable, and rate-limited behaviors (R11). |
-| `infrastructure/llm/composite_executor.py` | Sends each request to the mock or LiteLLM executor based on the model's configured provider. |
+| `infrastructure/llm/composite_executor.py` | Sends each request to the mock or LiteLLM executor based on the model's configured provider. Every non-mock provider (openai, anthropic, gemini, groq, openrouter, vllm) goes to LiteLLM; adding a provider needs no routing change (R24). |
 | `infrastructure/logging.py` | JSON formatter, request-ID and client-ID context variables and filter, and the `QueueHandler`/`QueueListener` setup (R14). |
 | `api/app.py` | `create_app(settings=None)` factory and lifespan; the composition root that reads `Settings`, starts and stops the log listener, and wires everything into `app.state`, passing plain values inward. |
 | `api/dependencies.py` | FastAPI dependencies: `get_service`, `require_client` (authentication; stores `ClientContext` on the request). |
@@ -303,6 +303,12 @@ The authoritative mapping is spec FR-009.2:
 - **Authorization**: `ClientContext.policies` must intersect `ModelDefinition.allowed_policies`.
   This is step 1 of eligibility, and it runs before the capability, availability, classification,
   and context checks. `/v1/models` is filtered the same way.
+- **Paid-model authorization** (Amendment A1, spec FR-010.5, R24): a paid model can't allow a
+  policy listed in `free_only_policies` (checked at startup). Together with step 1 and the
+  no-fallback rule, a free-only client can never be routed to a paid model.
+- **Credential-to-vendor binding** (spec FR-006.4): `provider_model` must start with its
+  provider's LiteLLM prefix, so a credential named for one provider is never sent to another
+  vendor.
 - **Request limits**: body ≤ 1 MB (413 before parsing or authentication), ≤ 256 messages, and
   0 images by default (400); all configurable (spec FR-001.8, R21).
 - **Secrets**: provider keys come only from the environment variables named in config. `.env`,
@@ -329,16 +335,20 @@ The authoritative mapping is spec FR-009.2:
 | Unit | `tests/unit/api/` | Chat schema field rules (data-model §4); mapper limits (messages, images) and the split into `RoutingRequest` and `ProviderRequest`, with `user` only in `ProviderRequest`. |
 | Unit | `tests/unit/test_layering.py` | Import-boundary enforcement (Principle VII, NFR-014 checks 2–3), including no `intelliroute.api` imports in `domain` or `application`. |
 | Integration | `tests/integration/` | `httpx.AsyncClient(transport=ASGITransport(app))` with `models.mock.yaml`. Covers: user-story acceptance scenarios US1–US6; every FR-009.2 status and code, including 413, message and image limits, an empty-registry app, and an all-unavailable app (503 `no_available_models`); byte-identical 404s for unknown and restricted models; retry exhaustion and `Retry-After` through mock behaviors with short timeouts; headers and body metadata; exactly one middleware-emitted `routing_decision` log per authenticated request, with `overhead_ms`; no content or `user` value in logs, records, headers, or errors (shared helper `tests/support/assertions.py`); `/v1/models` policy filtering; `/health`; configuration-driven classification changes and provider dispatch (NFR-014 check 4). |
-| Integration | `tests/integration/test_litellm_adapter.py` | The real `LiteLLMExecutor` with `mock_response=`: request translation, response normalization, `num_retries=0` and `max_retries=0` passed, per-attempt timeout passed, no network. |
+| Integration | `tests/integration/test_litellm_adapter.py` | The real `LiteLLMExecutor` with `mock_response=`: request translation, response normalization, `num_retries=0` and `max_retries=0` passed, per-attempt timeout passed, no network. Includes Groq and OpenRouter request shapes (prefixed model string, `api_key` from `GROQ_API_KEY` or `OPENROUTER_API_KEY`). |
+| Integration | `tests/integration/test_free_tier_providers.py` | Groq and OpenRouter through the full HTTP path with `acompletion` patched (no network): success and metadata, 429 with `Retry-After` retried, 401 and 402 not retried, `credentials_missing` models excluded, and a free-only client never routed to a paid model (R24). |
 | Contract | `tests/contract/` | Responses validated against the schemas in `contracts/openapi.yaml`. **SDK compatibility (SC-001a)**: the official `openai` Python SDK, with `http_client=httpx.AsyncClient(transport=ASGITransport(app))`, runs `chat.completions.create(model="auto")` and `models.list()`, and gets the SDK's standard exception class for each documented error status. |
 | Evaluation | `tests/eval/` + `tests/fixtures/classification_eval.yaml` | 80-request labeled dataset with a dev/holdout split (R19). Holdout overall accuracy ≥ 90% and per-class recall ≥ 80% (SC-004). 0 ineligible selections across 3 policy profiles (SC-005). The frozen holdout is protected by a SHA-256 manifest. |
 | Perf (opt-in) | `tests/perf/bench_overhead.py` (marker `perf`) | The R20 methodology: 1 Uvicorn worker, 20 mock models, 50 concurrent clients, 500 warm-up + 10,000 measured requests, 3 runs; median-run p95 of the middleware-finalized `overhead_ms` ≤ 50 ms on the reference hardware (SC-009). |
+| Live (opt-in) | `tests/live/test_live_providers.py` (marker `live`) | One tiny request per free-tier provider (Gemini, Groq, OpenRouter) through the gateway with `config/models.free.yaml`; skipped when the key is unset; never run by default or in CI (spec NFR-010, R18, R24). |
 | Manual review | Quickstart run (T082) | 10 sampled routing explanations reviewed by a person who doesn't read the code (SC-006). |
 
 An autouse fixture blocks non-loopback sockets and clears provider credential environment
 variables (R18). This applies to every test, including the SDK compatibility test, which stays
 in-process. Async tests use pytest-asyncio in auto mode. The default `uv run pytest` excludes
-`perf` and needs no credentials or paid providers (SC-010).
+`perf` and `live` and needs no credentials or paid providers (SC-010). Only tests marked `live`
+skip the network guard and credential clearing, and only when selected explicitly with
+`-m live`.
 
 ## Dependency management
 
@@ -395,6 +405,8 @@ spec is committed.
 | 404 for forbidden explicit models (R8) | No disclosure of which restricted models exist | Clients can't tell "forbidden" from "missing" (by design) |
 | Logs-only routing records | No database needed (NFR-013) | No query or audit UI until PostgreSQL and Langfuse are added (Langfuse tracing: deferred feature [002](../002-gateway-observability/spec.md)) |
 | `/v1/models` filtered by policy (R15) | Self-service discovery without an admin role | Operators need a policy granting all models to see the full registry |
+| Free-tier providers via LiteLLM, paid use gated by policy (R24, Amendment A1) | Groq and OpenRouter need no new code paths; a free-only client can never reach a paid model, enforced at startup, with no routing change | Operators must label models `billing` and keep free-tier identifiers current; there's no runtime spend tracking |
+| Provider-prefix check on `provider_model` (R24) | A credential is never sent to the wrong vendor | Model strings must use LiteLLM's provider prefixes |
 
 ## Project Structure
 
@@ -403,7 +415,7 @@ spec is committed.
 ```text
 specs/001-multi-llm-gateway-mvp/
 ├── plan.md              # This file
-├── research.md          # Phase 0 decisions R1–R23
+├── research.md          # Phase 0 decisions R1–R24
 ├── data-model.md        # Phase 1 entities, config & API schemas
 ├── quickstart.md        # Phase 1 validation guide
 ├── constitution-amendment-proposal.md  # Principle V phased adoption (approved; ratified as constitution v1.1.0)
@@ -428,6 +440,7 @@ Dockerfile
 config/
 ├── models.yaml              # real-provider registry (no secrets)
 ├── models.mock.yaml         # mock-only registry for local/dev/tests
+├── models.free.yaml         # free-tier registry: Groq, OpenRouter, Gemini, mock; all billing: free (Amendment A1)
 ├── routing.yaml
 └── clients.example.yaml     # placeholder hash only; no usable key is shipped
 docs/
@@ -477,7 +490,8 @@ tests/
 ├── integration/
 ├── contract/                # incl. OpenAI SDK compatibility test (in-process)
 ├── eval/                    # SC-004/SC-005 evaluation
-└── perf/                    # SC-009 benchmark (marker: perf)
+├── perf/                    # SC-009 benchmark (marker: perf)
+└── live/                    # optional free-tier smoke tests (marker: live; never run by default)
 ```
 
 **Structure Decision**: a single project using the `src/` layout and one installable package,

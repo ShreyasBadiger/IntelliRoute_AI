@@ -125,6 +125,17 @@ requirements are *written*, not how the system behaves.
 - [x] CHK072 - Are the external dependencies (provider accounts, the vLLM endpoint, the LiteLLM version range) documented with what happens when each is unavailable? [Dependency, Spec §Dependencies]
 - [x] CHK073 - Is the "single organization" assumption reconciled with the usage-policy mechanism, so that no multi-tenant guarantees are implied? [Assumption, Spec §Assumptions, §FR-002.3]
 
+## Free-Tier Provider Requirements (Amendment A1)
+
+- [x] CHK074 - Is the supported provider set, including GroqCloud and OpenRouter, listed the same way in the spec, data model, configuration contract, and OpenAPI `Provider` enum? [Consistency, Spec §FR-003.3, §FR-006.1]
+- [x] CHK075 - Is it stated that model identifiers and capabilities are configured per model and never inferred from the provider? [Clarity, Spec §FR-003.4]
+- [x] CHK076 - Is "no automatic fallback from free to paid models" defined as a checkable rule (a startup check plus no runtime fallback), with explicit authorization defined, rather than left as a runtime heuristic? [Measurability, Spec §FR-010.5, §FR-006.4]
+- [x] CHK077 - Is the binding between a model's provider and its provider model string specified, so a credential can't be sent to a different vendor? [Security, Spec §FR-006.4]
+- [x] CHK078 - Are prices, availability, and rate limits explicitly excluded from hardcoding, with the reactive 429 / `Retry-After` path defined? [Clarity, Spec §FR-010.6, §FR-009.4]
+- [x] CHK079 - Are live provider tests defined as opt-in, excluded from default runs, and limited to free models, without weakening NFR-010 for the default suite? [Consistency, Spec §NFR-010]
+- [x] CHK080 - Is the data-use risk of free tiers documented, with a usage restriction? [Assumption, Spec §Dependencies]
+- [x] CHK081 - Do acceptance scenarios cover missing free-tier credentials, free-only routing when free models are unavailable, and invalid billing or prefix configuration? [Coverage, Spec §US4 scenarios 8–10]
+
 ## Notes
 
 - Mark items `[x]` only after review confirms the requirement-quality criterion is satisfied
@@ -291,3 +302,27 @@ decision that would add requirements, so they weren't resolved here:
 - **CHK046**: whether unused policies, or clients whose policies match no model, are valid
   configuration
 - **CHK068**: a concurrency expectation beyond the SC-009 benchmark
+
+## Review Pass 5 (Amendment A1: free-tier providers)
+
+New items CHK074–CHK081 were added for the amendment. Each is marked `[x]` only where the
+amended spec, data model, contracts, or research text satisfies it:
+
+- **CHK074** spec FR-003.3 and FR-006.1; data-model §1 `Provider`; contracts/configuration.md §1
+  and §1a; openapi.yaml `Provider` enum
+- **CHK075** spec FR-003.4; contracts/configuration.md §1a notes
+- **CHK076** spec FR-010.5 (billing label, `free_only_policies`, startup rejection; explicit
+  authorization means a client policy that a paid model allows) and FR-006.4 (no fallback)
+- **CHK077** spec FR-006.4 (provider-prefix rule); data-model §3.2; research R24
+- **CHK078** spec FR-010.6; research R12 (free-tier 429, 402 permanent) and R24
+- **CHK079** spec NFR-010; research R18; plan §Testing strategy
+- **CHK080** spec §Dependencies (free tiers only for non-confidential development data)
+- **CHK081** spec US4 scenarios 8–10
+
+Re-checked and still satisfied after the amendment: CHK070 (provider fallback stays out of
+scope; FR-006.4 restates that no model is replaced at runtime), CHK071 (Groq and OpenRouter use
+the existing optional and required credential rules), and CHK072 (Dependencies lists the new
+providers).
+
+Still open, unchanged: CHK038, CHK046, CHK068. Total: 78 of 81 checked. Implementation-dependent
+verification of A1 happens in T084–T087 and T083, not here.

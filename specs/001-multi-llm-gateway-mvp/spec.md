@@ -137,6 +137,35 @@ Decisions approved by the project owner after the third `/speckit-analyze`:
 - Q: What does "transient error" mean? → A: The same category as "retryable error" (FR-009.4).
   This spec uses "retryable"; "transient" remains in enum and mock-behavior names.
 
+### Session 2026-12-31 (Amendment A1: free-tier providers)
+
+Controlled amendment approved by the project owner: free-tier LLM APIs for portfolio development.
+
+- Q: Which providers are added? → A: GroqCloud (`groq`) and OpenRouter (`openrouter`), alongside
+  OpenAI, Anthropic, Google Gemini, self-hosted vLLM, and mock. All are executed through LiteLLM
+  (FR-003.3, FR-006.1).
+- Q: How are model capabilities and identifiers set for these providers? → A: Per model, in
+  configuration, using the provider's actual model identifier. No capability is inferred from the
+  provider; a model supports only the capabilities its entry declares (FR-003.4).
+- Q: How is automatic use of paid models prevented? → A: Each model is labeled `billing: free` or
+  `billing: paid` (default `paid`, except `mock`, which is always free). Usage policies listed in
+  `free_only_policies` may only be attached to free models; startup fails otherwise. A client
+  whose policies are all free-only can therefore never be routed to a paid model, even when every
+  free model is unavailable; it gets the usual 503/422 instead. Granting a client a policy that
+  covers paid models is the explicit authorization. The gateway never falls back from one model
+  to another (FR-005.2, FR-009.4, Out of Scope), so no runtime path can switch a free request to
+  a paid model (FR-010.5).
+- Q: Can a model's configured provider and its provider model string disagree? → A: No
+  (owner-approved 2026-12-31). The provider model string must start with that provider's LiteLLM
+  prefix, so a credential is never sent to a different vendor. The rule is checked when the
+  configuration is loaded at startup, and a violation stops startup (FR-006.4, FR-009.3).
+- Q: Are prices, availability, and rate limits built in? → A: No. Prices come only from model
+  configuration, availability only from configuration and credentials, and provider rate limits
+  are handled only reactively through 429 and `Retry-After` (FR-009.4, FR-010.6).
+- Q: Are live provider tests part of the automated suite? → A: No. Optional live smoke tests are
+  marked `live`, excluded from every default run, executed only on explicit opt-in with free-tier
+  credentials, and call only `billing: free` models (NFR-010).
+
 ## User Scenarios & Testing *(mandatory)*
 
 **Actors**
@@ -309,6 +338,16 @@ confirm the gateway refuses to start and reports the problem.
 7. **Given** a configuration containing only mock-provider models and no provider credentials in
    the environment, **When** the gateway starts, **Then** startup succeeds and every enabled mock
    model is available.
+8. **Given** Groq and OpenRouter models declared in configuration with optional credentials and
+   no `GROQ_API_KEY` or `OPENROUTER_API_KEY` set, **When** the gateway starts, **Then** startup
+   succeeds and those models are unavailable with reason `credentials_missing`; when the
+   variables are set, they become available with no code change (FR-003.3, FR-010.4).
+9. **Given** a client whose usage policies are all listed in `free_only_policies`, **When** every
+   free model it may use is unavailable, **Then** the request fails with the usual
+   `no_eligible_model` error and is never routed to a paid model (FR-010.5).
+10. **Given** a paid model that lists a free-only policy, or a model whose provider model string
+    doesn't start with its provider's prefix, **When** the gateway starts, **Then** startup fails
+    naming the model entry and field (FR-006.4, FR-010.5).
 
 ---
 
@@ -545,11 +584,17 @@ confirm that each produces exactly one structured routing record with all requir
   - availability status;
   - routing priorities: one integer per classification the model is suitable for (higher means
     preferred; valid values 0–1000, as defined in data-model §2.1). Leaving out a classification means the model is not eligible for it;
-  - allowed usage policies.
+  - allowed usage policies;
+  - billing tier: `free` or `paid` (FR-010.5).
 - **FR-003.2**: System MUST support at least these capability labels: `chat`, `structured_output`,
   `tool_calling`, `vision`, `advanced_reasoning`, and `long_context`.
 - **FR-003.3**: System MUST support at least these provider names: OpenAI, Anthropic, Google
-  Gemini, and self-hosted vLLM, plus a mock provider for local testing.
+  Gemini, GroqCloud (`groq`), OpenRouter (`openrouter`), and self-hosted vLLM, plus a mock
+  provider for local testing. Any of them can be added, removed, or disabled through model
+  configuration alone, with no change to routing logic (FR-010.1).
+- **FR-003.4**: Each model entry MUST use the provider's actual model identifier and declare its
+  own capabilities. The system MUST NOT infer capabilities, prices, or availability from the
+  provider: two models from the same provider can support different capabilities.
 
 **FR-004 — Request Classification**
 
@@ -642,7 +687,9 @@ confirm that each produces exactly one structured routing record with all requir
 **FR-006 — Multi-Provider Integration**
 
 - **FR-006.1**: System MUST run the selected model's request through a single provider-abstraction
-  layer that supports OpenAI, Anthropic, Google Gemini, and self-hosted vLLM-served models.
+  layer (LiteLLM) that supports OpenAI, Anthropic, Google Gemini, GroqCloud, OpenRouter, and
+  self-hosted vLLM-served models. Model selection happens before, and independently of, this
+  layer.
 - **FR-006.2**: System MUST provide a mock provider that needs no credentials or network access
   and returns deterministic responses, including token usage. Each mock model is configured with
   exactly one behavior:
@@ -669,6 +716,20 @@ confirm that each produces exactly one structured routing record with all requir
     whose wait would end at or after the deadline is not started (FR-009.4).
   - The deadline therefore bounds how long a client waits for a response, apart from the small
     processing time after provider execution ends.
+- **FR-006.4**: Provider integration MUST be configuration-driven and provider-neutral above the
+  execution layer:
+  - A model's provider model string MUST start with its provider's LiteLLM prefix (`openai/`,
+    `anthropic/`, `gemini/`, `groq/`, `openrouter/`, `hosted_vllm/` for vLLM, `mock/` for mock),
+    so each credential is only ever sent to the vendor it belongs to. The rule is validated when
+    the configuration is loaded at startup, for every model entry, enabled or disabled. A
+    mismatch fails startup with an error that names the file, entry index, model id, field
+    (`provider_model`), and expected prefix, but never the configured value (FR-009.3). The
+    prefix is the part before the first `/`, compared exactly (case-sensitive); the rest of the
+    string is the provider's own model identifier and is passed to LiteLLM unchanged.
+  - Classification, eligibility, ranking, and policy evaluation MUST NOT contain
+    provider-specific rules; the provider only selects the executor and the credential variable.
+  - The selected model is never replaced by another model during execution: retries stay on the
+    same model, and there is no fallback or failover (FR-009.4, Out of Scope).
 
 **FR-007 — Routing Metadata**
 
@@ -816,13 +877,30 @@ confirm that each produces exactly one structured routing record with all requir
 
   | Condition | Examples | Result |
   |-----------|----------|--------|
-  | **Invalid model configuration** | Schema violation, unknown provider or capability, malformed credential variable name, a credential variable missing for a provider that needs one (OpenAI, Anthropic, Gemini), a literal secret, a mock model declaring credentials | Startup fails (FR-009.3) |
+  | **Invalid model configuration** | Schema violation, unknown provider or capability, malformed credential variable name, a credential variable missing for a provider that needs one (OpenAI, Anthropic, Gemini, Groq, OpenRouter), a provider model string without its provider's prefix (FR-006.4), a `paid` model attached to a free-only policy or a `free` model with a non-zero price (FR-010.5), a literal secret, a mock model declaring credentials | Startup fails (FR-009.3) |
   | **Missing required credentials** | A provider declared `credentials: required` has an enabled model whose credential variable is unset or empty | Startup fails; the error names the provider, the model, and the variable name, never a value |
   | **Missing optional credentials** | A provider declared `credentials: optional`, or not declared (the default), has an enabled model whose credential variable is unset or empty | Startup succeeds; the model is unavailable with reason `credentials_missing`, logged once by model id |
 
   - Disabled models are never checked for credentials.
   - Mock-provider models never require credentials and MUST always be usable without any
     external API keys.
+- **FR-010.5**: Paid-model authorization MUST be explicit:
+  - Each model is labeled `billing: free` or `billing: paid` in configuration. The default is
+    `paid` for every provider except `mock`, which is always `free`. A `free` model MUST have
+    zero input and output prices.
+  - The models file MAY list `free_only_policies` (a subset of its policies). A `paid` model
+    MUST NOT list any free-only policy in its allowed policies; startup fails otherwise.
+  - A client is authorized for paid models only through a policy that a paid model allows.
+    Because routing considers only authorized models (FR-005.2 step 1) and never falls back to
+    another model (FR-006.4), a client whose policies are all free-only can never be routed to
+    a paid model, whatever the availability of free models.
+  - The billing label is never a routing input (FR-005.4); it is exposed in `/v1/models` so
+    clients can see which models are free.
+- **FR-010.6**: The system MUST NOT hardcode provider pricing, availability, or rate limits.
+  Prices come only from model configuration, availability only from configuration and
+  credentials (FR-010.4), and provider rate limits are handled only reactively, as retryable
+  429 responses honoring `Retry-After` (FR-009.4). Free-tier quotas change over time and are the
+  operator's responsibility to configure around.
 
 ### Non-Functional Requirements
 
@@ -844,7 +922,11 @@ listed here for traceability and refined in the implementation plan.
   every exclusion rule, and every tie-break rule.
 - **NFR-010**: All automated tests MUST run with mock LLM providers, with every provider credential
   environment variable unset and all non-loopback network access blocked. No paid or external
-  provider may be called.
+  provider may be called. Groq and OpenRouter integration is verified with LiteLLM's mocked
+  responses, without network access. Optional **live smoke tests** (pytest marker `live`) are
+  the only exception: they are excluded from every default run (`uv run pytest`) and from CI,
+  run only when explicitly selected with `-m live` and the needed credentials are set, call only
+  `billing: free` models, and skip, rather than fail, when credentials are missing.
 - **NFR-011**: The application MUST emit structured, machine-parseable logs that include the
   request identifier on every request-scoped entry, and the client identifier on every entry
   after authentication. Writing logs to files or the console MUST NOT block the asynchronous
@@ -870,12 +952,14 @@ listed here for traceability and refined in the implementation plan.
   key, enabled flag, granted usage policies.
 - **Model Definition**: a routable model. Attributes: model identifier, provider, capabilities,
   context window, input and output token prices, availability, routing priorities (a map from
-  classification to integer; classifications left out are not eligible), allowed usage policies.
+  classification to integer; classifications left out are not eligible), allowed usage policies,
+  and billing tier (`free` or `paid`).
   Provider credentials are referenced by environment-variable name, never stored inline.
 - **Provider Credential Policy**: whether a provider's credentials are `required` (missing
   credentials fail startup) or `optional` (missing credentials make its models unavailable).
 - **Usage Policy**: a named label (for example, `general`, `internal-only`, `sensitive-data`) that
-  links which clients may use which models.
+  links which clients may use which models. A policy listed as free-only may be attached only to
+  free models.
 - **Classification Rule Set**: configurable thresholds, keyword lists, precedence, and the mapping
   from classification to required capabilities.
 - **Chat Request**: an incoming OpenAI-compatible request: requested model (or `auto`), messages,
@@ -1006,15 +1090,20 @@ listed here for traceability and refined in the implementation plan.
   security and tenant isolation, the requirement to build on LiteLLM, testing with mocked
   providers, and the phased-adoption clause of Principle V.
 - **Provider-abstraction library**: LiteLLM, for executing requests against OpenAI, Anthropic,
-  Google Gemini, and vLLM-served models. The version is pinned by the committed lockfile, with an
-  upper bound on LiteLLM's minor version (plan §Dependency management).
+  Google Gemini, GroqCloud, OpenRouter, and vLLM-served models. The version is pinned by the
+  committed lockfile, with an upper bound on LiteLLM's minor version (plan §Dependency
+  management).
 - **Behavior when a dependency is unavailable**: an unreachable provider or vLLM endpoint
   produces retryable connection or timeout errors, handled per FR-009.4 (same-model retries
   within the deadline, then 502 or 504). Missing provider credentials are handled at startup per
   FR-010.4. The MVP has no other runtime service dependencies (NFR-013).
 - **Provider accounts** (optional, needed only for live use): credentials for whichever real
   providers are enabled. None are needed for development or automated testing. Paid providers are
-  never called by the test suite.
+  never called by the test suite. For development without a paid subscription, the free tiers of
+  Google Gemini (AI Studio), GroqCloud, and OpenRouter (`:free` models) can be used; their
+  quotas, model catalogs, and data-use terms (some free tiers may use prompts for training)
+  change over time and must be checked by the operator. Free tiers are for non-confidential
+  development data only.
 - **OpenAI Python SDK** (development and test only): used as the reference client for
   compatibility verification (SC-001). It is never used to call OpenAI from the test suite.
 - **Self-hosted model endpoint** (optional): a reachable vLLM-compatible server, needed only when

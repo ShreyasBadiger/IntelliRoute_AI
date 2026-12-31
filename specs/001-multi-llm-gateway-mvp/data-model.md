@@ -22,7 +22,8 @@ schemas.
 |------|--------|
 | `Classification` | `simple`, `moderate`, `complex_reasoning`, `structured_extraction` |
 | `Capability` | `chat`, `structured_output`, `tool_calling`, `vision`, `advanced_reasoning`, `long_context` |
-| `Provider` | `openai`, `anthropic`, `gemini`, `vllm`, `mock` |
+| `Provider` | `openai`, `anthropic`, `gemini`, `groq`, `openrouter`, `vllm`, `mock` |
+| `BillingTier` | `free`, `paid` (Amendment A1; spec FR-010.5) |
 | `AvailabilityReason` | `enabled`, `disabled_in_config`, `credentials_missing` |
 | `ExclusionReason` | `policy_restricted`, `missing_capability`, `unavailable`, `not_configured_for_classification`, `context_window_exceeded` (listed in evaluation order, spec FR-005.2) |
 | `DecidingFactor` | `explicit_request`, `single_candidate`, `priority`, `cost_tiebreak`, `identifier_tiebreak` |
@@ -60,6 +61,7 @@ One routable model, built from a validated `ModelConfig` (section 3.2) at startu
 | `priorities` | `Mapping[Classification, int]` | Values from 0 to 1000; higher means preferred. A classification that is left out makes the model ineligible for it (Clarification Q1). |
 | `allowed_policies` | `frozenset[str]` | Non-empty; every entry is a policy name defined in the registry. |
 | `timeout_s` | `float` | > 0. Inherits the global default when not set in config. |
+| `billing` | `BillingTier` | Default `paid`; `mock` models are always `free`. A `free` model has `input_price_per_mtok` = `output_price_per_mtok` = 0. Never a routing input (spec FR-005.4, FR-010.5). |
 | `execution` | `ExecutionTarget` | `api_key_env: str or None`, `api_base: str or None`, `mock: MockBehavior or None`. Used only by infrastructure; never serialized to clients. `MockBehavior` = `kind: MockBehaviorKind`, `latency_ms: int ≥ 0` (simulated slowness), `fixed_content: str or None` (only with `fixed`), `retry_after_s: float ≥ 0 or None` (only with `rate_limited`). |
 
 ### 2.2 `ModelRegistry`
@@ -319,14 +321,16 @@ the composition root (`api/app.py`), which passes plain values to the applicatio
 ModelsFile {
   version: 1,
   policies: list[str],
+  free_only_policies: list[str] = [],   # ⊆ policies; only `free` models may allow them (FR-010.5)
   providers: dict[Provider, { credentials: CredentialPolicy = optional }] = {},   # mock not allowed
   models: list[ModelConfig]   (may be empty; an empty registry is valid → health "degraded")
 }
 ModelConfig {
-  id, provider, provider_model, capabilities: list[Capability],
+  id, provider, provider_model (must start with the provider's LiteLLM prefix), capabilities: list[Capability],
   context_window: int>0, pricing: {input_per_mtok: Decimal>=0, output_per_mtok: Decimal>=0},
   enabled: bool=true, priorities: dict[Classification, int 0..1000] (non-empty),
   allowed_policies: list[str] (non-empty, ⊆ policies),
+  billing: BillingTier | null (null → `paid`, or `free` for provider mock),
   timeout_s: float>0 | null, api_key_env: ENV_NAME | null, api_base: HttpUrl | null,
   mock: { behavior: MockBehaviorKind, latency_ms: int>=0, fixed_content: str|null, retry_after_s: float>=0|null } | null  (only if provider=mock; retry_after_s only with behavior=rate_limited)
 }
@@ -336,8 +340,16 @@ Checks that span several fields:
 
 - Model ids are unique.
 - `capabilities` includes `chat`.
-- `api_key_env` is required for `openai`, `anthropic`, and `gemini`.
+- `api_key_env` is required for `openai`, `anthropic`, `gemini`, `groq`, and `openrouter`.
 - `api_base` is required for `vllm`.
+- `provider_model` starts with the provider's LiteLLM prefix: `openai/`, `anthropic/`,
+  `gemini/`, `groq/`, `openrouter/`, `hosted_vllm/` (vllm), or `mock/` (spec FR-006.4;
+  owner-approved). Exact, case-sensitive match on the text before the first `/`, with a
+  non-empty identifier after it; enforced for every entry during configuration loading.
+- `billing: free` requires both prices to be 0; a `mock` model can't be declared `paid`; a
+  `paid` model's `allowed_policies` must not include any of `free_only_policies` (spec
+  FR-010.5).
+- `free_only_policies` ⊆ `policies`.
 - `mock` is allowed only when `provider` is `mock`.
 - Strings are scanned for secret-like patterns (research R10).
 - `providers` must not contain `mock`. A `required` vllm provider means each of its enabled
@@ -390,7 +402,7 @@ the schemas.
 | `ChatCompletionResponse` | OpenAI `chat.completion` object plus the `intelliroute: RoutingMetadata` extension. |
 | `RoutingMetadata` | `request_id`, `selected_model`, `provider`, `classification`, `required_capabilities`, `deciding_factor`, `routing_reason`, `attempts`, `latency_ms`, `provider_latency_ms`, `estimated_cost_usd`. `latency_ms` here is provisional: the body is built before the middleware's final measurement, and `RoutingRecord.latency_ms` is the authoritative value. Never contains the `user` value. |
 | `ErrorResponse` | `{"error": {"message", "type", "code", "param", "request_id"}}`. Field rules are listed below. |
-| `ModelList` / `ModelInfo` | OpenAI `list` / `model` objects, plus the `intelliroute` extension (provider, capabilities, context_window, pricing, available, priorities). Contains authorized models only (spec FR-001.5). |
+| `ModelList` / `ModelInfo` | OpenAI `list` / `model` objects, plus the `intelliroute` extension (provider, capabilities, context_window, pricing, billing, available, priorities). Contains authorized models only (spec FR-001.5). |
 | `HealthResponse` | `status`, `models_total`, `models_available`, `version`. |
 
 **`ChatCompletionRequest` field rules.** A schema failure returns 400 `invalid_request` with

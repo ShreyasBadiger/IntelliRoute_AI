@@ -22,6 +22,7 @@ All objects reject unknown keys.
 ```yaml
 version: 1
 policies: [general, internal-only, sensitive-data]
+free_only_policies: []                 # optional (Amendment A1): policies that only `billing: free` models may allow
 
 providers:                             # optional; providers not listed default to credentials: optional
   openai:    { credentials: required } # production example: missing OPENAI_API_KEY fails startup
@@ -30,8 +31,8 @@ providers:                             # optional; providers not listed default 
 
 models:
   - id: fast-small                     # public id; ^[a-z0-9][a-z0-9._-]{0,63}$; unique
-    provider: openai                   # openai | anthropic | gemini | vllm | mock
-    provider_model: openai/gpt-4o-mini # string passed to LiteLLM; never exposed via API
+    provider: openai                   # openai | anthropic | gemini | groq | openrouter | vllm | mock
+    provider_model: openai/gpt-4o-mini # string passed to LiteLLM; must start with the provider's prefix; never exposed via API
     capabilities: [chat, structured_output, tool_calling]   # must include chat
     context_window: 128000             # tokens, > 0
     pricing: { input_per_mtok: "0.15", output_per_mtok: "0.60" }   # USD per 1M tokens, >= 0
@@ -41,8 +42,9 @@ models:
       moderate: 600
       structured_extraction: 500
     allowed_policies: [general, internal-only]   # non-empty, subset of top-level policies
+    billing: paid                      # free | paid; default paid (mock: always free); never a routing input
     timeout_s: 20                      # optional; default INTELLIROUTE_DEFAULT_TIMEOUT_S
-    api_key_env: OPENAI_API_KEY        # required for openai/anthropic/gemini; ^[A-Z][A-Z0-9_]*$
+    api_key_env: OPENAI_API_KEY        # required for openai/anthropic/gemini/groq/openrouter; ^[A-Z][A-Z0-9_]*$
 
   - id: deep-reasoner
     provider: anthropic
@@ -103,6 +105,16 @@ models:
   than `rate_limited`.
 - `mock` listed under `providers`, or a `credentials` value other than `required` or `optional`.
 - A `required` vllm provider with an enabled model that has no `api_key_env`.
+- A `provider_model` that doesn't start with its provider's LiteLLM prefix: `openai/`,
+  `anthropic/`, `gemini/`, `groq/`, `openrouter/`, `hosted_vllm/` (vllm), or `mock/` (spec
+  FR-006.4; owner-approved). The check is exact and case-sensitive, needs a model identifier
+  after the prefix, applies to disabled entries too, and runs during configuration loading. This
+  keeps each credential with the vendor it belongs to. The error names the entry, field, and
+  expected prefix, never the configured value.
+- `billing: free` with a non-zero price; `billing: paid` on a `mock` model; a `paid` model
+  (including one that leaves `billing` out) whose `allowed_policies` include a policy listed in
+  `free_only_policies`; a `free_only_policies` entry that isn't declared under `policies`
+  (spec FR-010.5).
 - Any literal credential field (`api_key`, `token`, ...), because unknown keys are rejected.
 - Any string that looks like a secret (`sk-…`, `sk-ant-…`, `AIza…`, or a long high-entropy token).
 
@@ -117,6 +129,72 @@ chat requests return 503 `no_available_models` (spec FR-005.2, step 0).
 | Provider `required`, variable named by `api_key_env` is unset or empty | **Startup fails**: `provider 'openai' requires credentials: model 'fast-small' env var OPENAI_API_KEY is not set` (no values are ever printed) |
 | Provider `optional` (or not listed), variable unset or empty | Model unavailable with reason `credentials_missing`; logged once by model id; startup continues |
 | Provider `mock` | Always available when enabled; never needs credentials |
+
+### 1a. Free-tier development registry (`config/models.free.yaml`, Amendment A1)
+
+For development without paid subscriptions (spec FR-010.5, FR-010.6). Every provider is optional,
+so a model whose key isn't set is simply unavailable; the mock model keeps the gateway usable
+with no keys at all. All entries are `billing: free`, and `general` is free-only, so no request
+under this file can reach a paid model.
+
+```yaml
+version: 1
+policies: [general]
+free_only_policies: [general]
+
+models:
+  - id: groq-llama-fast
+    provider: groq
+    provider_model: groq/llama-3.1-8b-instant          # the provider's actual model id; verify in its catalog
+    capabilities: [chat]                                 # declare only what this model supports
+    context_window: 131072
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    billing: free
+    priorities: { simple: 800, moderate: 600 }
+    allowed_policies: [general]
+    api_key_env: GROQ_API_KEY
+
+  - id: openrouter-llama-free
+    provider: openrouter
+    provider_model: openrouter/meta-llama/llama-3.3-70b-instruct:free   # `:free` variant; verify availability
+    capabilities: [chat]
+    context_window: 65536
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    billing: free
+    priorities: { moderate: 700, complex_reasoning: 300 }
+    allowed_policies: [general]
+    api_key_env: OPENROUTER_API_KEY
+
+  - id: gemini-flash-free
+    provider: gemini
+    provider_model: gemini/gemini-2.0-flash
+    capabilities: [chat, structured_output, vision, long_context]
+    context_window: 1000000
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    billing: free
+    priorities: { simple: 700, moderate: 700, structured_extraction: 600 }
+    allowed_policies: [general]
+    api_key_env: GEMINI_API_KEY
+
+  - id: mock-general                                     # always available; no key needed
+    provider: mock
+    provider_model: mock/general
+    capabilities: [chat, structured_output, advanced_reasoning, tool_calling, vision]
+    context_window: 32000
+    pricing: { input_per_mtok: "0", output_per_mtok: "0" }
+    priorities: { simple: 100, moderate: 100, complex_reasoning: 100, structured_extraction: 100 }
+    allowed_policies: [general]
+    mock: { behavior: echo }
+```
+
+- **Identifiers and capabilities are examples.** Free-tier catalogs, context windows, tool and
+  vision support, and quotas change over time. Check each provider's current documentation and
+  declare only the capabilities that specific model supports (spec FR-003.4). Nothing about a
+  provider is inferred or hardcoded.
+- **Rate limits** are not configured or enforced by the gateway. Free-tier 429 responses are
+  retried per FR-009.4, honoring `Retry-After`, and then returned as `provider_error`.
+- **Data use**: some free tiers may use prompts for training. Use them for non-confidential
+  development data only.
 
 ## 2. `routing.yaml`
 
@@ -204,7 +282,7 @@ Key rotation (two active keys for one client) is out of MVP scope.
 | `INTELLIROUTE_LOG_QUEUE_CAPACITY` | Capacity of the bounded logging queue; when full, records are dropped (never blocking requests) and counted in `log_records_dropped` events | `10000` |
 | `INTELLIROUTE_LOG_LEVEL` | Log level | `INFO` |
 | `INTELLIROUTE_HOST`, `INTELLIROUTE_PORT` | Bind address | `0.0.0.0`, `8000` |
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, … | Provider credentials, named by each model's `api_key_env` | unset |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, … | Provider credentials, named by each model's `api_key_env` | unset |
 
 `.env` is supported for local development only and is git-ignored. `.env.example` is committed with
 empty values.

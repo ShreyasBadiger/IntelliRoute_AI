@@ -110,3 +110,23 @@ service is needed.
 Set `OPENAI_API_KEY` (or another provider's key) in `.env` and point `INTELLIROUTE_MODELS_FILE` at
 `config/models.yaml`. Restart. The startup log should show that model as available, and S3 should
 be served by it. Real-provider checks are never part of the automated suite.
+
+## 8. Free-tier providers without a paid subscription (optional, manual; Amendment A1)
+
+1. Get free-tier keys for any of Google Gemini (AI Studio), GroqCloud, and OpenRouter. Check each
+   provider's current free-tier terms; some may use prompts for training, so send only
+   non-confidential data.
+2. In `.env`, set `INTELLIROUTE_MODELS_FILE=config/models.free.yaml` and whichever of
+   `GEMINI_API_KEY`, `GROQ_API_KEY`, and `OPENROUTER_API_KEY` you have. Missing keys are fine:
+   those models are just unavailable (`credentials_missing`), and `mock-general` always works.
+3. Restart. `config_loaded` and `model_unavailable` events show which models are available, and
+   `/v1/models` lists each model with `billing: free`.
+4. Request a model explicitly, for example `"model":"groq-llama-fast"`. `intelliroute.provider`
+   is `groq`. Every model in this file is free, and `general` is free-only, so no request can
+   reach a paid model.
+5. Optional live smoke tests (never part of `uv run pytest`): `uv run pytest -m live`. Each test
+   is skipped when its key is unset.
+
+Free-tier model identifiers, capabilities, and quotas change. If a request returns 502
+`provider_error`, check the provider's current catalog and your quota, then update
+`config/models.free.yaml`.

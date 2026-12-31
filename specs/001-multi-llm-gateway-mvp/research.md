@@ -12,7 +12,8 @@ alternatives that were rejected.
 
 - **Decision**: The infrastructure adapter calls `litellm.acompletion(...)` for each request,
   passing the provider-qualified model string (for example `openai/gpt-4o-mini`,
-  `anthropic/claude-...`, `gemini/...`, `hosted_vllm/...`), plus `api_key`, `api_base`,
+  `anthropic/claude-...`, `gemini/...`, `groq/...`, `openrouter/...`, `hosted_vllm/...`), plus
+  `api_key`, `api_base`,
   the per-attempt `timeout`, `num_retries=0`, and `max_retries=0` (so neither LiteLLM nor the
   underlying provider SDK client retries; see R2). We do not use the LiteLLM Router or the LiteLLM
   Proxy server.
@@ -262,7 +263,7 @@ alternatives that were rejected.
 
     | Condition | Result |
     |-----------|--------|
-    | The config itself is invalid (schema error, bad variable name, `api_key_env` missing for openai/anthropic/gemini, `credentials` declared for `mock`, a `required` vllm model with no `api_key_env`) | Startup fails |
+    | The config itself is invalid (schema error, bad variable name, `api_key_env` missing for openai/anthropic/gemini/groq/openrouter, a `provider_model` without its provider's prefix, `credentials` declared for `mock`, a `required` vllm model with no `api_key_env`) | Startup fails |
     | The provider is `required` and the variable is unset or empty | Startup fails; the error names the provider, the model id, and the variable *name* |
     | The provider is `optional` and the variable is unset or empty | The model is unavailable with reason `credentials_missing`; logged once by model id |
 
@@ -322,6 +323,10 @@ alternatives that were rejected.
 - **Why this table** (owner-approved 2026-12-31, spec FR-009.4): connection errors are now
   explicitly retryable, which resolves CHK017. Authentication, authorization, invalid-request,
   unsupported, and other permanent errors are never retried.
+- **Free-tier providers** (Amendment A1): the same table applies to Groq and OpenRouter. Their
+  frequent free-tier 429 responses are retryable and honor `Retry-After`. OpenRouter's 402
+  (insufficient credits, for example a paid model without credit) falls under "any other
+  status" and is permanent, so it is never retried and never triggers a switch to another model.
 
 ## R13. Preventing LiteLLM from leaking prompts
 
@@ -424,6 +429,14 @@ alternatives that were rejected.
   `pytest-socket` as a dependency. The OpenAI SDK compatibility test (SC-001a) passes an
   `httpx.AsyncClient(transport=ASGITransport(app))` as the SDK's `http_client`. Its traffic stays
   in-process and never reaches api.openai.com.
+- **Live smoke tests** (Amendment A1, spec NFR-010): tests under `tests/live/` carry the pytest
+  marker `live`. The default `addopts` excludes them (`-m 'not perf and not live'`), so
+  `uv run pytest` and CI never run them. For a test marked `live`, and only then, the autouse
+  network guard and credential clearing are skipped, so it can reach the provider with the
+  developer's own free-tier key. Each live test skips when its key is unset, uses
+  `config/models.free.yaml` (all `billing: free`), sends one tiny non-confidential prompt, and
+  asserts only the response shape and the selected model's provider, never the content.
+  Run with: `uv run pytest -m live`.
 
 ## R19. Classification evaluation dataset (SC-004)
 
@@ -554,3 +567,66 @@ alternatives that were rejected.
   | 2. Provider-independent routing logic | `tests/unit/test_layering.py`: `domain` imports only the standard library and `intelliroute.domain`; no `litellm`, API, or infrastructure imports |
   | 3. Architecture dependency tests pass | `tests/unit/test_layering.py` runs in the default suite |
   | 4. Configuration-driven provider integration | A model for another provider, added only in YAML, is dispatched to the LiteLLM adapter by `CompositeExecutor` with no code change (`tests/integration/test_configuration_lifecycle.py`, with `acompletion` patched) |
+
+## R24. Free-tier providers: GroqCloud and OpenRouter (Amendment A1)
+
+- **Decision** (owner-approved 2026-12-31, spec FR-003.3, FR-003.4, FR-006.4, FR-010.5, FR-010.6):
+  - **Providers**: `groq` and `openrouter` join the `Provider` enum. Both are executed by the
+    existing `LiteLLMExecutor` with LiteLLM's built-in prefixes (`groq/<model>`,
+    `openrouter/<vendor>/<model>`), `api_key` read from the model's `api_key_env`
+    (conventionally `GROQ_API_KEY` and `OPENROUTER_API_KEY`), and LiteLLM's default endpoints, so
+    `api_base` isn't needed. No provider-specific code is added anywhere else: classification,
+    eligibility, ranking, and policy evaluation are unchanged, and `CompositeExecutor` still
+    dispatches every non-mock provider to LiteLLM.
+  - **Credentials**: `api_key_env` is required for both (they are hosted APIs). Neither is listed
+    as `required` by default, so a missing key makes the model unavailable
+    (`credentials_missing`) instead of failing startup.
+  - **Prefix check** (owner-approved 2026-12-31): `provider_model` must start with the
+    provider's LiteLLM prefix. LiteLLM picks the vendor from the model string, while the gateway
+    picks the credential from the configured provider. If the two disagree (for example
+    `provider: groq` with `openai/gpt-4o`), a Groq key would be sent to OpenAI. The check closes
+    that gap for all providers.
+    - **Where it runs**: in the `ModelConfig` schema validation, so `load_configuration`
+      enforces it at startup for every entry (enabled or disabled), before credentials are
+      resolved and before any model can be executed.
+    - **Mapping**: one constant maps provider to prefix (`openai` → `openai/`, `anthropic` →
+      `anthropic/`, `gemini` → `gemini/`, `groq` → `groq/`, `openrouter` → `openrouter/`,
+      `vllm` → `hosted_vllm/`, `mock` → `mock/`). A new provider can't be added without an
+      entry, which a test enforces.
+    - **Comparison**: exact and case-sensitive on the text before the first `/`; there must be a
+      non-empty model identifier after it.
+    - **Compatibility**: all 44 existing entries in `config/models.yaml`, `config/models.mock.yaml`,
+      and `tests/fixtures/models.test.yaml` already comply, so no existing configuration changes.
+  - **No paid fallback**: each model carries `billing: free | paid` (default `paid`; `mock` is
+    always `free`; a `free` model has zero prices). `free_only_policies` names the policies that
+    only free models may allow, and startup rejects any paid model that allows one. Because
+    authorization is checked before every other eligibility step and the selected model is never
+    replaced, a client limited to free-only policies can't reach a paid model by any path. Paid
+    use requires an explicit grant: a client policy that a paid model allows. The billing label
+    is configuration data, never a routing input, so routing logic and determinism (FR-005.4)
+    are unchanged.
+  - **Nothing hardcoded**: model identifiers, capabilities, context windows, prices (zero for
+    free tiers), and availability are all configuration. Provider rate limits are handled only
+    reactively (429 → retryable with `Retry-After`, R12). The gateway keeps no provider
+    catalogs, quota tables, or rate-limit settings.
+  - **Shipped free-tier registry**: `config/models.free.yaml` (contracts/configuration.md §1a)
+    declares example Groq, OpenRouter (`:free`), and Gemini free-tier models plus one mock model,
+    all `billing: free`, under a single free-only `general` policy, so it works with the
+    `clients.example.yaml` template and runs with no keys at all (only the mock model is then
+    available).
+  - **Testing**: mocked tests use LiteLLM `mock_response=` or a patched `acompletion`, with no
+    network: request shape (prefixed model string, `api_key` from the right variable,
+    `num_retries=0`, `max_retries=0`), response normalization, 429 with `Retry-After`, 401 and 402
+    as permanent, and `credentials_missing` when the key is unset. Optional live smoke tests
+    follow R18.
+- **Rationale**: Portfolio development without paid subscriptions, using the abstraction the
+  constitution mandates (Principle III), with no new dependency and no change to the routing
+  core (NFR-006, NFR-014 check 4).
+- **Alternatives considered**:
+  - *Treating Groq and OpenRouter as OpenAI-compatible `openai` models with a custom
+    `api_base`*: works, but hides the real provider in logs and metadata, and it needs the
+    credential to be sent to a non-OpenAI host under the `openai` provider name.
+  - *A runtime budget guard instead of a configuration rule*: needs spend tracking and shared
+    state, which is out of MVP scope ("advanced cost optimization and budget enforcement").
+  - *A per-client `allow_paid` flag*: duplicates what usage policies already express, and it
+    would change the authentication data model and every existing clients file.
