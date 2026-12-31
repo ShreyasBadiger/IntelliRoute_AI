@@ -1,10 +1,10 @@
 # 03 — Codebase Walkthrough
 
-A guided tour of every implemented module, in dependency order (inner → outer). Keep the code
+A guided tour of every module, in dependency order (inner → outer). Keep the code
 open beside this guide. Architecture context is in [02](02-system-architecture.md); runtime flow
 and the routing algorithms (inputs, steps, edge cases) are in [04](04-request-lifecycle.md). This
-guide covers code structure: functions, signatures, and implementation details. Status tags:
-✅ implemented, 🟡 partial, 📋 planned.
+guide covers code structure: functions, signatures, and implementation details. Every module
+below is implemented (✅); the only planned work left is Phase 7 polish.
 
 ---
 
@@ -49,8 +49,8 @@ Every enum is a `StrEnum`, so values serialize directly to JSON and compare equa
 * **`MockBehavior` / `ExecutionTarget`** — mock settings and `api_key_env` / `api_base`.
 * **`ApiClient`** — `client_id`, `key_sha256: bytes` (32 bytes, `repr=False`), `enabled`,
   `policies`. Doubles as the tenant id in the single-organization MVP.
-* **`ClientContext(client_id, policies)`** — the *only* client data inner layers will see after
-  authentication (📋 T056/T057). The hash never leaves the auth component.
+* **`ClientContext(client_id, policies)`** — the *only* client data inner layers see after
+  authentication (`ApiKeyStore.authenticate`, T056). The hash never leaves the auth component.
 * **`RoutingRules`** — thresholds (`moderate_min_tokens=300`, `complex_min_tokens=2000`,
   `long_context_min_tokens=32000`, turn thresholds 3/8, `default_output_reserve_tokens=1024`),
   keyword tuples, and `classification_capabilities`. Validates ordering and keyword hygiene.
@@ -80,15 +80,17 @@ Data carriers for the router:
     can't reproduce that (two 5-character parts are 2 + 2 = 4 tokens, but ⌈10/4⌉ = 3).
 * `ClassificationResult`, `CandidateEvaluation` and `RoutingDecision` ✅ are produced by the
   router (§1.7–§1.13).
-* `TokenUsage`, `AssistantMessage` and `ExecutionResult` 📋 will be produced by the executors
-  (T050–T052). `ExecutionResult.attempt_latency_ms` is the duration of *one* provider attempt.
+* `TokenUsage`, `AssistantMessage` and `ExecutionResult` ✅ are produced by the executors
+  (T050–T052). `ExecutionResult.attempt_latency_ms` is the duration of *one* provider attempt;
+  `provider_response_id` is the provider's own response id, when it sent one.
 
 ### 1.4 `errors.py` — typed failure outcomes (T011)
 
-`RoutingError` subclasses map one-to-one to routing steps (FR-005.2):
+`RoutingError` subclasses map one-to-one to routing steps (FR-005.2). `api/errors.py` turns them
+into HTTP responses (§4.4):
 
-| Exception | Step | Planned HTTP result |
-|-----------|------|--------------------|
+| Exception | Step | HTTP result |
+|-----------|------|-------------|
 | `NoAvailableModelsError` | 0 | 503 `no_available_models` |
 | `ModelNotFoundError(model_id)` | 1, explicit | 404 `model_not_found` |
 | `NoAuthorizedModelsError` | 1, auto | 403 `no_eligible_model` |
@@ -97,7 +99,8 @@ Data carriers for the router:
 
 `ProviderError(category, error_class, status_code, retry_after_s)` carries **no provider message
 text** — only the category, class name, HTTP status and `Retry-After`. Its `retryable` property is
-`category is not PERMANENT`.
+`category is not PERMANENT`. `MALFORMED_RESPONSE_ERROR_CLASS` marks a response with no choices or
+no message; the retry policy reports it as `malformed_response`.
 
 ### 1.5 `registry.py` — `ModelRegistry` (T012)
 
@@ -123,14 +126,26 @@ than raising, so callers decide the HTTP semantics.
 * `ModelExecutor` protocol — `async execute(model, request, timeout_s) -> ExecutionResult`.
 * `Clock` protocol + `SystemClock` (`time.monotonic`, `asyncio.sleep`).
 
-### 1.7 `tokens.py` — token estimation (T033) ✅
+### 1.7 `tokens.py` — token estimation and message counting (T033, T050) ✅
 
-* Constants `CHARS_PER_TOKEN = 4`, `MESSAGE_OVERHEAD_TOKENS = 4`, `IMAGE_TOKENS = 85`.
+* Constants `CHARS_PER_TOKEN = 4`, `MESSAGE_OVERHEAD_TOKENS = 4`, `IMAGE_TOKENS = 85`,
+  `USER_ROLE = "user"`.
+* `count_message_parts(messages) -> MessageParts` is the **single** function that walks
+  OpenAI-shaped message dicts (analysis finding L1). It returns `text_part_chars` (one count per
+  text part, all roles), `user_texts`, `message_count`, `turn_count` (user messages) and
+  `image_count`. String content counts as one text part; `None` content (an assistant message
+  with only `tool_calls`) counts as none. Three callers reuse it, so they can never disagree:
+  the API mapper (`api/mappers.py`), the mock executor's usage calculation, and the test helper
+  `tests/support/eval_dataset.py::routing_request`.
+* `text_parts(content)` returns one message's text parts in order (used by `echo` and by the
+  "at least one user message with text" schema check).
+* `estimate_tokens(text_part_chars, message_count, image_count)` is the FR-005.7 formula;
+  `estimate_text_tokens(text)` is ⌈len/4⌉ for one string (the mock's `completion_tokens`).
 * `TokenEstimator` protocol (`estimate_input_tokens(request) -> int`) and the default
   `HeuristicTokenEstimator`. The ceiling is written `-(-chars // 4)`: integer-only, so there's
   no float rounding.
 * `select_max_output_tokens(max_completion_tokens, max_tokens)`: the precedence helper that the
-  API mapper (📋 T064) will use to fill `RoutingRequest.max_output_tokens`.
+  API mapper uses to fill `RoutingRequest.max_output_tokens`.
 * `reserved_output_tokens(request, rules)`: the request's value, else
   `rules.default_output_reserve_tokens`.
 
@@ -205,12 +220,15 @@ deciding_factor) -> str`:
 ```python
 engine = RoutingEngine(registry)  # optional: RoutingEngine(registry, estimator)
 decision = engine.route(routing_request, client_context, rules)  # RoutingDecision
+classification, required = engine.analyze(routing_request, rules)  # steps a–b only
 ```
 
 It chains classify (T034) → capabilities (T035) → `evaluate_candidates` (T041) → `rank` (T042,
 automatic mode only) → `build_reason` (T043). It holds no per-request state, so one instance is
-safe to share across concurrent requests. Any `RoutingError` propagates to the caller, which will
-be the application service in Phase 6 (📋 T061).
+safe to share across concurrent requests. Any `RoutingError` propagates to the caller, the
+application service (§3.3). `analyze()` (added in Phase 6) runs only classification and
+capability resolution and never raises a routing error; the service calls it after a routing
+failure so the record still shows how the request was classified.
 
 ## 2. `src/intelliroute/infrastructure/` ✅
 
@@ -307,21 +325,234 @@ startup error if the provider is `required`. Only the **presence** of the key is
 value is never read into the domain or logged. `_read_yaml` reports YAML syntax errors with
 line/column only — the YAML snippet (which could contain a secret) is never echoed.
 
-## 3. `src/intelliroute/api/` ✅/🟡
+### 2.5 `llm/mock_executor.py` — `MockModelExecutor` (T050) ✅
 
-* `schemas/health.py::HealthResponse` (✅) and `schemas/errors.py::ErrorResponse` (✅ schema; 🟡
-  not yet used by exception handlers, T063). `error_type_for(code)` encodes the rule
-  "type = code, except `authentication_error` (401) and `invalid_request_error` (400/413)".
-* `middleware.py::RequestContextMiddleware` (✅) — a **pure ASGI** middleware (not
-  `BaseHTTPMiddleware`) so it can wrap `receive` to count body bytes and intercept
-  `http.response.start` to finalize latency. Details in [04](04-request-lifecycle.md).
-* `routes/health.py::health` (✅) — reads `request.app.state.registry`; `ok` if any model is
-  available, else `degraded`; counts only.
-* `app.py::create_app` (✅) — composition root (see [02](02-system-architecture.md) §2).
-* `main.py` (✅) — `app = create_app()` for `uvicorn intelliroute.main:app`. Importing it reads
-  `Settings()`, so `INTELLIROUTE_CLIENTS_FILE` must be set.
+Implements `ModelExecutor` for `provider: mock`, with no credentials and no network. The
+behavior comes from `model.execution.mock` (default `echo`):
 
-## 4. `config/` — shipped configuration ✅
+| Behavior | Result |
+|----------|--------|
+| `echo` | The last user message's text parts joined with `"\n"` (`echo_content`), or `""` |
+| `fixed` | `fixed_content` |
+| `timeout` | Sleeps the full `timeout_s`, then `ProviderError(transient_timeout, "Timeout", 408)` |
+| `connection_error`, `transient`, `rate_limited` | Retryable `ProviderError`s (`rate_limited` carries `retry_after_s`) |
+| `error`, `malformed` | Permanent `ProviderError`s |
+| `transient_then_success` | Fails once per request lifecycle, then succeeds |
+| `no_usage` | Succeeds with `usage=None` |
+
+* `latency_ms` is simulated with `asyncio.sleep`; if it exceeds `timeout_s`, the attempt times
+  out instead (that's how `mock-slow` produces a 504).
+* **Deterministic usage** (`_usage`): `prompt_tokens` = the FR-005.7 estimate over the
+  `ProviderRequest` messages (via `count_message_parts`), `completion_tokens` = ⌈len(content)/4⌉,
+  `total_tokens` = the sum. Example: `"Capital of France?"` (18 chars) → prompt ⌈18/4⌉ + 4 = 9,
+  completion 5, total 14.
+* **`transient_then_success` state** (research R11): `_failed_once` maps `id(request)` to a
+  `weakref.ref` of that `ProviderRequest`. The first attempt stores it and fails; the retry finds
+  the same object (`ref() is request`), deletes the entry and succeeds. Why this design:
+  * no global counter, so independent and concurrent requests never affect each other;
+  * the weak reference keeps nothing alive, and its callback removes the entry when the request
+    is garbage-collected (so a crash between attempts can't leak);
+  * checking `ref() is request` protects against `id()` reuse by a new object at the same
+    address;
+  * there's no `await` inside the check, so two coroutines can't interleave in it.
+
+  The contract that makes it work: **one `ProviderRequest` per HTTP request, reused by every
+  retry** (the mapper creates it, the service's closure reuses it).
+
+### 2.6 `llm/litellm_executor.py` — `LiteLLMExecutor` (T051) ✅
+
+* **Offline at import**: before `import litellm`, the module sets
+  `LITELLM_LOCAL_MODEL_COST_MAP=True` and `LITELLM_OFFLINE_MODE=true` with `os.environ.setdefault`.
+  Otherwise LiteLLM downloads its remote cost map on import, from native code the socket guard
+  can't see (research R13; finding L5). `tests/conftest.py` sets the same flags first.
+* `harden_litellm()` (called once at startup): `suppress_debug_info`, no telemetry, no
+  success/failure callbacks, and LiteLLM's loggers routed to the gateway's JSON handler at
+  `WARNING`, so prompts are never printed.
+* `execute(model, request, timeout_s)`:
+  1. reads the key named by `model.execution.api_key_env` **at call time**; if it's missing, a
+     permanent `ProviderError("CredentialsMissing")` (never LiteLLM's own env lookup);
+  2. builds kwargs from a deep copy of `request.params` and messages (`_plain`), so LiteLLM can't
+     mutate the shared request; adds `user` if present;
+  3. calls `litellm.acompletion(model=provider_model, api_key=…, api_base=…, timeout=timeout_s,
+     num_retries=0, max_retries=0)`. `litellm.acompletion` is looked up per call, so tests can
+     monkeypatch it;
+  4. maps any exception with `map_exception`, and any response with `normalize_response`.
+* `map_exception(exc)` is research R12 in one place. Exception classes first, in order
+  (`Timeout` before `APIConnectionError`, because it subclasses it), then the HTTP status
+  (408 → timeout; 429, 500, 502, 503, 504, 529 → transient); anything else is permanent.
+  `Retry-After` is parsed (seconds or HTTP date, never negative) only for retryable errors. The
+  result holds the class name, never the provider's message.
+* `normalize_response(response, latency)` returns an `ExecutionResult`. It raises a permanent
+  malformed-response error when there are no choices or no message; `tool_calls` pass through
+  as plain dicts; missing usage becomes `None`.
+
+### 2.7 `llm/composite_executor.py` — `CompositeExecutor` (T052) ✅
+
+Dispatches on `model.provider` alone: `mock` → the mock executor, anything else → LiteLLM. No
+provider-specific branches, so adding a provider is configuration only (NFR-014 check 4).
+
+### 2.8 `security/key_store.py` — `ApiKeyStore` (T056) ✅
+
+```python
+store = ApiKeyStore(loaded.clients)
+store.authenticate(raw_key)  # ClientContext | None
+```
+
+* `None` for every failure (missing, short, unknown, disabled), so callers can't tell them apart.
+* Keys shorter than `MIN_KEY_LENGTH = 22` return `None` **before any hashing**.
+* Otherwise the key is hashed once with SHA-256 and compared with **every** configured digest
+  using `hmac.compare_digest`. The loop doesn't stop at the first match, so the work done doesn't
+  reveal whether or where a key matched.
+* The module imports `hashlib` and `hmac` as modules (not their functions) so tests can spy on
+  them and prove "no hashing for short keys" and "three comparisons for three clients".
+
+## 3. `src/intelliroute/application/` — orchestration ✅
+
+Pure Python: imports only `domain` and its own modules (enforced by the layering test).
+
+### 3.1 `retry.py` — `RetryPolicy` and `ExecutionOutcome` (T053)
+
+```python
+policy = RetryPolicy(retry_count=2, backoff_base_s=0.5, clock=clock)
+outcome = await policy.run(call, deadline, attempt_timeout_s)  # call(timeout_s) -> ExecutionResult
+outcome.result, outcome.error, outcome.attempts, outcome.provider_execution_status
+outcome.provider_status_code, outcome.provider_phase_ms, outcome.status  # success/timeout/error
+```
+
+* Stores no deadline: the absolute `deadline` arrives with each `run` call.
+* Each attempt gets `min(attempt_timeout_s, deadline − now)`, wrapped in `asyncio.wait_for` as a
+  safety net in case an executor overruns.
+* Permanent errors stop immediately; retryable ones wait `max(base × 2^n, retry_after_s)`, unless
+  that wait would reach the deadline. The algorithm is in [04](04-request-lifecycle.md) §6.7.
+* `ExecutionOutcome.status` maps the final failure to the client outcome: a timeout category (or
+  no attempt at all) → `provider_timeout`, anything else → `provider_error`.
+
+### 3.2 `records.py` — `RoutingRecord` and `usage_cost` (T060)
+
+A mutable `@dataclass` that collects everything about one request, then serves three views:
+
+| Method | Purpose |
+|--------|---------|
+| `minimal(request_id, client_id, status, requested_model="")` | For authenticated requests that fail before (or outside) the service: invalid JSON, limits, unexpected errors |
+| `apply_classification(...)`, `apply_decision(decision)`, `apply_execution(outcome)` | Filled in as the request progresses |
+| `finalize(latency_ms) -> dict` | Called by the middleware at `http.response.start`; sets `latency_ms` and `overhead_ms` and returns `to_log_dict()` |
+| `to_log_dict()` | The operator view: always-present keys plus optional keys only when known; enums as strings, capabilities sorted |
+| `to_client_metadata(latency_ms)` | The `intelliroute` body object; never `client_id`, `matched_rules`, `excluded_counts` or `policy_restricted_count` |
+| `headers()` | `X-IntelliRoute-Model/-Provider/-Classification`, only for known values |
+
+`usage_cost(model, usage)`: `None` without usage; `"0.000000"` for `billing: free`; otherwise
+`(prompt × input price + completion × output price).scaleb(-6)`, formatted by the same
+`format_cost` used in routing reasons (six decimals, `ROUND_HALF_EVEN`). Example: 1,000 prompt
+and 500 completion tokens at $3.00/$15.00 per million → `"0.010500"`.
+
+### 3.3 `outcomes.py` and `chat_service.py` — `ChatCompletionService` (T061)
+
+```python
+service = ChatCompletionService(engine, rules, executor, retry_policy)
+outcome = await service.complete(routing_request, provider_request, client, request_id, deadline)
+# ChatOutcome(result, record, selected), or raises ChatFailed(status, record, cause)
+```
+
+1. Starts a `RoutingRecord` for the request.
+2. `engine.route(...)`. On a `RoutingError`: calls `engine.analyze(...)` to fill classification
+   and capabilities, copies `excluded_counts` from a `NoEligibleModelError`, maps the error to an
+   `ExecutionStatus` (`routing_status`), and raises `ChatFailed(status, record, cause=error)`.
+3. Runs the retry policy with a closure that calls `executor.execute(selected, provider_request,
+   timeout_s)`: always the **same model and the same request object**.
+4. Applies the outcome to the record. A failure raises `ChatFailed(outcome.status, record,
+   outcome.error)`; `cause` is `None` only when the deadline passed before any attempt.
+5. On success sets usage and the usage-based cost, and returns `ChatOutcome`.
+
+It never logs the routing record (the middleware does), and it doesn't catch unexpected
+exceptions: they propagate to the middleware's 500 handling.
+
+## 4. `src/intelliroute/api/` ✅
+
+### 4.1 `middleware.py` — `RequestContextMiddleware` (T026, T063)
+
+A **pure ASGI** middleware (not `BaseHTTPMiddleware`) so it can wrap `receive` to count body
+bytes and intercept `http.response.start` to finalize latency. It also owns unexpected errors
+(finding H1): an `except Exception` after the body-limit handler logs `request_failed` with only
+`error_class` and `response_started`, sends a sanitized 500 if nothing has been sent yet
+(replacing any record with a minimal `internal_error` record for authenticated callers), and
+never re-raises. State keys shared with the API layer: `STATE_REQUEST_ID`, `STATE_T0`,
+`STATE_ROUTING_RECORD`, `STATE_CLIENT`, `STATE_REQUESTED_MODEL`. Details in
+[04](04-request-lifecycle.md) §3–§4.
+
+### 4.2 `dependencies.py` — `require_client` (T057)
+
+An **`async def`** FastAPI dependency (finding M3): a plain `def` dependency runs in a worker
+thread with a *copy* of the context variables, so the `client_id` it set would be lost. It
+matches the header with `re.fullmatch(r"bearer (\S+)", value, re.IGNORECASE)`: any letter case,
+exactly one space, a non-empty key with no whitespace (finding L3). On failure it logs
+`auth_rejected` (no client id) and raises `AuthenticationFailed`; on success it puts the
+`ClientContext` on `request.state` and sets `client_id_var`.
+
+### 4.3 `schemas/` — the wire formats (T058, T068)
+
+* `chat.py::ChatCompletionRequest` (`extra="ignore"`): field rules from data-model §4, such as
+  `temperature` 0–2, `n: Literal[1]`, `stream: Literal[False]`, `stop` with at most 4 entries,
+  `user: str` (an int is rejected, not coerced). A field validator requires at least one user
+  message with non-blank text. `ContentPart` is one model with a check rather than a tagged
+  union, which keeps error locations simple (`messages.0.content`).
+* `chat.py::ChatCompletionResponse` / `RoutingMetadata`: used for the OpenAPI document; the
+  route returns plain dicts built from the record.
+* `models.py::ModelList` / `ModelInfo.from_definition(model)`: public fields only; prices as
+  strings (`format(Decimal, "f")`).
+* `errors.py::ErrorResponse.build(code, message, request_id, param)` and `error_type_for(code)`
+  ("type = code, except `authentication_error` for 401 and `invalid_request_error` for 400/413").
+
+### 4.4 `errors.py` — exception handlers (T063)
+
+* `describe_errors(errors)` turns the first Pydantic error into `(param, message)`. `param` is
+  the dotted location without Pydantic's union tags (`str`, `list[...]`, …); malformed JSON and
+  non-object bodies give `None`. The message uses only the field path and error type (our own
+  `ValueError` text for custom checks), never the submitted value.
+* `InvalidRequestError(message, param)` → 400, with `RequestLimitError`,
+  `MessageLimitExceeded` (param `messages`) and `ImageLimitExceeded`
+  (`messages.{i}.content.{j}`) as subclasses (finding L1). FastAPI's own
+  `RequestValidationError` is mapped the same way instead of its default 422.
+* `AuthenticationFailed` → 401 with one fixed message.
+* `ChatFailed` → `chat_failure()` picks status, code and message **by cause type first**
+  (data-model §2.13), because `no_eligible_model` is 403 for `NoAuthorizedModelsError` but 503
+  for `NoEligibleModelError`. The record goes on `request.state`, and the record's headers are
+  added.
+* There is deliberately **no** `Exception` handler: Starlette would run it outside the
+  middleware (see D25 in [05](05-technical-decisions.md)).
+
+### 4.5 `mappers.py` — API → domain (T064)
+
+`to_domain(chat, limits) -> (RoutingRequest, ProviderRequest)`:
+
+1. checks `max_messages`, then counts image parts and raises at the first one over
+   `max_images`;
+2. dumps each message (`exclude_none`, but `content` is always present, even as `None`);
+3. counts with `count_message_parts` (no counting loop of its own);
+4. builds `RoutingRequest` (`structured_output_requested` for `json_object`/`json_schema`,
+   `max_output_tokens` via `select_max_output_tokens`);
+5. builds a **new** `ProviderRequest` with `params` limited to `FORWARDED_PARAMS` (never `stream`
+   or `user`) and `user` in its own field.
+
+### 4.6 `routes/` — the endpoints (T029, T064, T069)
+
+* `health.py::health` — counts only, `ok` or `degraded`.
+* `chat.py::create_chat_completion` — no Pydantic body parameter (so FastAPI never parses the
+  body before authentication). It depends on `require_client`, then reads and validates the body,
+  stores `requested_model` on the state, maps it, computes `deadline = t0 + total_deadline_s`,
+  calls the service, and builds the response: `id` is the provider id or
+  `"chatcmpl-" + request_id[4:]`, `created` is `int(time.time())`, and `intelliroute` comes
+  from `to_client_metadata` with a provisional latency. `request_body_openapi()` publishes the
+  request schema in the OpenAPI document, since no parameter declares it.
+* `models.py::list_models` — `registry.authorized_for(client.policies)` in id order, plus a
+  minimal success record.
+
+### 4.7 `app.py` and `main.py`
+
+`create_app` is the composition root ([02](02-system-architecture.md) §2). `main.py` is
+`app = create_app()` for `uvicorn intelliroute.main:app`; importing it reads `Settings()`, so
+`INTELLIROUTE_CLIENTS_FILE` must be set.
+
+## 5. `config/` — shipped configuration ✅
 
 | File | Purpose | Notable content |
 |------|---------|-----------------|
@@ -331,7 +562,7 @@ line/column only — the YAML snippet (which could contain a secret) is never ec
 | `routing.yaml` | Classification rules | Thresholds, keyword lists, `classification_capabilities` |
 | `clients.example.yaml` | Template | All-zero placeholder hash; key generation instructions |
 
-## 5. How to extend the system (recipes)
+## 6. How to extend the system (recipes)
 
 ### Recipe A — add a new provider (e.g. "mistral")
 1. Spec first: amend FR-003.3 and data-model §1 (this is how A1 added Groq/OpenRouter).
@@ -339,8 +570,8 @@ line/column only — the YAML snippet (which could contain a secret) is never ec
 3. `config/schemas.py`: add it to `PROVIDER_MODEL_PREFIXES` (`test_prefix_table_covers_every_provider`
    fails until you do) and, if it's a hosted API, to `PROVIDERS_REQUIRING_API_KEY_ENV`.
 4. Add YAML entries with `provider_model: mistral/<model>` and `api_key_env: MISTRAL_API_KEY`.
-5. No routing code changes: the planned `CompositeExecutor` sends every non-mock provider to
-   LiteLLM.
+5. No routing or execution code changes: `CompositeExecutor` sends every non-mock provider to
+   LiteLLM, and `test_mock_executor.py` checks the dispatch for every `Provider` value.
 
 ### Recipe B — add a new environment setting
 1. Add the field with constraints to `Settings`; document it in data-model §3.1 and
@@ -367,14 +598,23 @@ line/column only — the YAML snippet (which could contain a secret) is never ec
 ### Recipe E — add a new routing signal (code change)
 1. Spec first: add the signal to FR-004.2 (inputs) and FR-004.5 (rules), and the field to
    data-model §2.5 `RoutingRequest`.
-2. Add the field to `RoutingRequest`; fill it in `api/mappers.py` (📋 T064) and in the test
-   helper `tests/support/eval_dataset.py::routing_request`.
+2. Add the field to `RoutingRequest`; fill it in `api/mappers.py::to_domain` and in the test
+   helper `tests/support/eval_dataset.py::routing_request` (`test_mappers.py` checks the two
+   agree over the evaluation dataset).
 3. Add the rule in `RuleBasedClassifier.classify` within the right precedence group, with a
    stable `matched_rules` string.
 4. Add one test per rule plus the mixed-signal pairs in `test_classification.py` (the `SIGNALS`
    table generates the pairs for you).
 
-## 6. Exercises
+### Recipe F — forward a new OpenAI request parameter (e.g. `logprobs`)
+1. Spec first: add it to FR-001.6, data-model §4 and `contracts/openapi.yaml`.
+2. Add the validated field to `ChatCompletionRequest` (today unknown fields like `logprobs` are
+   silently dropped by `extra="ignore"`).
+3. Add its name to `FORWARDED_PARAMS` in `api/mappers.py`.
+4. Add one accepted and one rejected case to `test_chat_schemas.py`, and update the exact
+   `params` assertion in `test_mappers.py::test_unknown_fields_never_reach_params_and_supported_ones_do`.
+
+## 7. Exercises
 
 1. Read `ModelConfig._cross_field_rules` and explain why the prefix check is **last**. (Hint: the
    existing test `test_missing_api_key_env_is_rejected_for_hosted_providers` uses
@@ -395,3 +635,10 @@ line/column only — the YAML snippet (which could contain a secret) is never ec
    records the reason for the first step that rejected it") did you break? Why does the 422
    behavior *not* change? (Hint: look at where `_evaluate_auto` raises
    `UnsupportedCapabilityError`.)
+7. In `mock_executor.py::_first_attempt`, remove the `ref() is request` check and keep only the
+   dictionary lookup. Describe a sequence of two unrelated requests that would now behave
+   wrongly. (Hint: CPython reuses the memory address of a freed object.)
+8. In `key_store.py`, add `break` after the first match. Which test fails, and what could an
+   attacker learn from the difference in timing?
+9. Explain why `api/errors.py::chat_failure` checks the cause type before `failed.status`. Which
+   two failures share `ExecutionStatus.NO_ELIGIBLE_MODEL`, and which HTTP statuses do they get?

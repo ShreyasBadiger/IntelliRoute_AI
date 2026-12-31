@@ -4,11 +4,10 @@
 > basic agentic-AI ideas. This guide series teaches the *actual* project — its code, tests,
 > configuration and design — so you can extend and defend it without an AI assistant.
 >
-> **Snapshot**: written against commit `f64747c` plus the Phase 4 work and the reserved-`auto`
-> fix (not yet committed). Tasks T001–T035, T037–T045, T084 and T085 are complete, and T036
-> part (a) is done (its part (b), human labeling, is pending). The suite has 403 passing tests
-> and 1 skipped test (the SC-004 labeling gate). Every statement below is tagged with its
-> implementation status.
+> **Snapshot**: written against commit `a733a4f` (Phase 6, API integration). Tasks T001–T072
+> and T084–T086 are complete, except T036 part (b) (human labeling), which is pending. Phase 7
+> (polish: T073–T083, T087) is next. The suite has 767 passing tests and 1 skipped test (the
+> SC-004 labeling gate). Every statement below is tagged with its implementation status.
 
 ## Status legend (used in every guide)
 
@@ -64,7 +63,7 @@ response says why.
 | **Classification** | Put each request into one of four buckets (simple, moderate, complex reasoning, structured extraction) using cheap, deterministic rules. | ✅ `domain/classification.py` (T031, T034); rules config ✅ `config/routing.yaml` |
 | **Eligibility filtering** | Remove models the caller may not use, that lack a needed capability, that are unavailable, not configured for the bucket, or too small. | ✅ `domain/eligibility.py` (T037, T041) |
 | **Ranking** | Among survivors, pick the highest priority; break ties by lower estimated cost, then by model id. | ✅ `domain/ranking.py` (T038, T042) |
-| **Routing record** | One structured log event per authenticated request explaining the decision, latency and cost. | 🟡 emission hook in `api/middleware.py` ✅ and the reason text ✅ `domain/explanation.py`; record class 📋 `application/records.py` (T060) |
+| **Routing record** | One structured log event per authenticated request explaining the decision, latency and cost. | ✅ `application/records.py` (T060), emitted by `api/middleware.py`; reason text from `domain/explanation.py` |
 
 ## 3. Current implementation status (what you can run today)
 
@@ -78,26 +77,28 @@ response says why.
 | Non-blocking JSON logging | ✅ | `infrastructure/logging.py` (T016, T018) |
 | YAML configuration schemas, validation, loading, credential resolution | ✅ | `infrastructure/config/schemas.py`, `loader.py` (T019–T024); the reserved model id `auto` is rejected (spec FR-001.2) |
 | Groq/OpenRouter providers, billing tiers, provider-prefix rule, free-only policies | ✅ | Amendment A1 (T084, T085); `config/models.free.yaml` |
-| Request middleware: request id, 413 body limit, latency finalization hook | ✅ | `api/middleware.py` (T026) |
+| Request middleware: request id, 413 body limit, latency finalization, sanitized 500 for unexpected errors | ✅ | `api/middleware.py` (T026, extended by T063) |
 | App factory, lifespan, `/health` endpoint | ✅ | `api/app.py`, `api/routes/health.py`, `main.py` (T027–T029) |
-| API error envelope schema | 🟡 schema only | `api/schemas/errors.py` (T025); exception handlers 📋 T063 |
+| API error envelope and exception handlers | ✅ | `api/schemas/errors.py` (T025), `api/errors.py` (T063) |
 | Token estimation, classification, required capabilities | ✅ | `domain/tokens.py`, `classification.py`, `capabilities.py` (T030–T035) |
 | Classification evaluation dataset (80 requests) and SC-004 harness | 🟡 | `tests/fixtures/classification_eval.yaml`, `tests/eval/test_classification_accuracy.py` (T036 part (a) ✅; human labeling, part (b), pending, so the accuracy gate is skipped) |
 | Eligibility, ranking, routing reasons, `RoutingEngine` | ✅ | `domain/eligibility.py`, `ranking.py`, `explanation.py`, `router.py` (T037–T045; SC-003 and SC-005 tests pass) |
-| Mock executor, LiteLLM executor, composite executor, retry policy | 📋 | T046–T053 |
-| API key authentication | 📋 | T054–T057 (clients are *loaded* today, but no request is authenticated yet) |
-| `POST /v1/chat/completions`, `GET /v1/models` | 📋 | T058–T070 |
-| Routing record class + metadata tests | 📋 | T060, T071 |
-| Docs (`README`, `docs/*.md`), Dockerfile, perf benchmark, manual smoke script | 📋 | T076–T082, T087 |
+| Mock executor, LiteLLM executor, composite executor, retry policy | ✅ | `infrastructure/llm/*`, `application/retry.py` (T046–T053) |
+| API key authentication | ✅ | `infrastructure/security/key_store.py`, `api/dependencies.py` (T054–T057) |
+| `POST /v1/chat/completions`, `GET /v1/models` | ✅ | `api/routes/chat.py`, `api/routes/models.py`, `api/mappers.py`, `application/chat_service.py` (T058–T070) |
+| Routing record, response metadata, usage-based cost | ✅ | `application/records.py` (T060, T071) |
+| OpenAI SDK compatibility, OpenAPI contract conformance | ✅ | `tests/contract/` (T066, T067) |
+| Groq / OpenRouter over HTTP with a stubbed LiteLLM | ✅ | `tests/integration/test_free_tier_providers.py` (T086) |
+| Coverage audit, manual validation, docs (`README`, `docs/*.md`), Dockerfile, perf benchmark, manual smoke script | 📋 | Phase 7: T073–T083, T087 |
 | Prometheus metrics, Langfuse tracing, dashboards | 🔭 | `specs/002-gateway-observability/spec.md` |
 | Redis, PostgreSQL, semantic caching, ML routing, fallback/failover, streaming | 🔭 | spec §Out of Scope |
 
-> **Practical meaning**: today you can start the gateway, it validates all configuration, resolves
-> credentials, logs structured JSON without blocking, enforces the 1 MB body limit, and answers
-> `GET /health`. The complete routing decision (classify → capabilities → eligibility → rank →
-> explain) works and is tested in the domain layer, so you can call `RoutingEngine.route(...)`
-> from Python. It isn't reachable over HTTP yet: there's no chat endpoint, authentication, or
-> provider execution until Phases 5–6.
+> **Practical meaning**: the MVP request path works end to end. Start the gateway with the mock
+> registry, point the OpenAI SDK at it, and send `model: "auto"`: the gateway authenticates the
+> key, validates the body, classifies and routes the request, executes it (mock or LiteLLM) with
+> bounded retries, and returns an OpenAI-format response with an `intelliroute` metadata object,
+> `X-IntelliRoute-*` headers, and one `routing_decision` log event. What remains is Phase 7:
+> coverage audit, manual validation, operator docs, Docker, and the performance benchmark.
 
 ## 4. Repository map
 
@@ -116,9 +117,11 @@ IntelliRoute_AI/
 ├── src/intelliroute/
 │   ├── domain/                       # pure Python: types, entities, registry, ports, errors,
 │   │                                 #   tokens, classification, eligibility, ranking, router
-│   ├── application/                  # (empty today) chat service, retry, routing records
-│   ├── infrastructure/               # settings, logging, YAML config; later: LiteLLM, key store
-│   └── api/                          # FastAPI app factory, middleware, routes, schemas
+│   ├── application/                  # chat service, retry policy, routing records, outcomes
+│   ├── infrastructure/               # settings, logging, YAML config, LiteLLM/mock executors,
+│   │                                 #   API key store
+│   └── api/                          # app factory, middleware, auth, mappers, errors, routes,
+│                                     #   schemas
 ├── tests/                            # unit / integration / contract / eval / perf
 ├── docs/learning/                    # ← these guides
 ├── pyproject.toml, uv.lock           # uv-managed dependencies and tool config
@@ -159,7 +162,7 @@ Read them in this order when you need the *why* behind a line of code:
 cd C:\Development\IntelliRoute_AI
 $env:UV_PROJECT_ENVIRONMENT = "proj_venv"     # never let uv create .venv
 uv sync --frozen                               # reproduce the locked environment
-uv run pytest -q                               # 403 passed + 1 skipped, no network, no keys
+uv run pytest -q                               # 767 passed + 1 skipped, no network, no keys
 uv run ruff check . ; uv run mypy src          # quality gates
 ```
 
@@ -176,6 +179,27 @@ curl.exe -i http://127.0.0.1:8000/health
 Expected: `200 {"status":"ok","models_total":15,"models_available":15,"version":"0.1.0"}` plus an
 `x-intelliroute-request-id` header, and a JSON `config_loaded` log line on startup.
 
+Now a real chat completion (replace `<your key>` with the plaintext key whose hash you put in
+`clients.local.yaml`; never paste a real key into these guides):
+
+```powershell
+curl.exe -s http://127.0.0.1:8000/v1/chat/completions `
+  -H "Authorization: Bearer <your key>" -H "Content-Type: application/json" `
+  -d '{\"model\":\"auto\",\"messages\":[{\"role\":\"user\",\"content\":\"Capital of France?\"}]}'
+```
+
+The mock model echoes the prompt. Look at `intelliroute.routing_reason` in the body, the
+`x-intelliroute-model` header, and the `routing_decision` line in the gateway log. Or use the
+OpenAI SDK:
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="<your key>")
+reply = client.chat.completions.create(model="auto", messages=[{"role": "user", "content": "hi"}])
+print(reply.model, reply.choices[0].message.content, reply.model_extra["intelliroute"])
+```
+
 ## 7. Glossary (project-specific meanings)
 
 | Term | Meaning in this project |
@@ -189,6 +213,8 @@ Expected: `200 {"status":"ok","models_total":15,"models_available":15,"version":
 | **Evaluation dataset** | `tests/fixtures/classification_eval.yaml`: 80 synthetic requests used to measure classification (SC-004) and routing safety (SC-005). |
 | **Routing record** | The per-request audit event `routing_decision` (FR-007). |
 | **Composition root** | `api/app.py::create_app` — the only place that reads `Settings` and wires objects. |
+| **Execution lifecycle** | One `ProviderRequest` object per HTTP request, reused by every retry attempt of that request (research R11). |
+| **Usage-based cost** | `estimated_cost_usd` in the response and record: actual token usage × prices, `0.000000` for free models. Different from the *pre-routing* estimate in the routing reason. |
 | **Port** | A `Protocol` in `domain/ports.py` (`ModelExecutor`, `Clock`) that infrastructure implements. |
 | **Mock behavior** | Deterministic simulated provider outcome (`echo`, `timeout`, `rate_limited`, …) used by tests. |
 
@@ -206,8 +232,9 @@ Expected: `200 {"status":"ok","models_total":15,"models_available":15,"version":
    (b) the task that implemented it, (c) the function that enforces it, (d) the test that proves
    it. *(Answer: data-model §3.2; T084; `ModelsFile._cross_entry_rules` in `schemas.py`;
    `test_paid_model_on_free_only_policy_is_rejected` in `test_config_schemas.py`.)*
-2. **Status audit**: for each 📋 row in §3, open `tasks.md` and write down which test file will
-   prove it. This is your roadmap.
+2. **Status audit**: for each ✅ row in §3 added by Phases 5–6, find the test file that proves
+   it (hint: [06](06-testing-and-debugging.md) §2). For each 📋 row, open `tasks.md` and write
+   down what Phase 7 must deliver. This is your roadmap.
 3. **Change a number, predict the effect**: set `INTELLIROUTE_MAX_REQUEST_BYTES=10` in `.env`,
    restart, and send `curl.exe -X POST -d "0123456789AB" http://127.0.0.1:8000/health`.
    Predict the status code before running it, then explain why authentication never ran.

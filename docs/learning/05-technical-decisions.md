@@ -12,7 +12,8 @@ should say when someone challenges the choice.
 
 * **Context**: Principle III says to build on LiteLLM. LiteLLM also ships a Router (load balancing,
   fallbacks, cooldowns) and a Proxy server.
-* **Decision**: call `litellm.acompletion(...)` per request; never use Router or Proxy. (📋 T051)
+* **Decision**: call `litellm.acompletion(...)` per request; never use Router or Proxy. (✅ T051,
+  `infrastructure/llm/litellm_executor.py`)
 * **Rejected**: *Router with a custom strategy* — its fallback and cooldown behaviour would
   override our deterministic, policy-aware choice (FR-005.4) and tie routing to LiteLLM (NFR-006).
   *Proxy sidecar* — a second service breaks the single-process deployment (NFR-013).
@@ -33,7 +34,7 @@ should say when someone challenges the choice.
 
 ## D3. One retry mechanism, owned by the application layer (R2, approved deviations D-2/D-3)
 
-* **Decision**: `RetryPolicy` (📋 T053) retries only retryable errors, on the same model, with
+* **Decision**: `RetryPolicy` (✅ T053, `application/retry.py`) retries only retryable errors, on the same model, with
   exponential backoff that honors `Retry-After`, bounded by an absolute request deadline that is
   computed once at the API boundary. LiteLLM and SDK retries are disabled (`num_retries=0`,
   `max_retries=0`).
@@ -50,7 +51,7 @@ should say when someone challenges the choice.
 * **Why**: the domain has no framework dependency (layering test), objects are immutable and
   hashable-ish, and construction is cheap on the hot path. Pydantic gives operators precise errors
   where untrusted input enters.
-* **Cost**: mapping code (`loader.py::_to_definition`, planned `api/mappers.py`). Accepted for
+* **Cost**: mapping code (`loader.py::_to_definition`, `api/mappers.py::to_domain`). Accepted for
   testability and isolation.
 
 ## D5. YAML configuration validated in full at startup; no hot reload (FR-010)
@@ -73,7 +74,7 @@ should say when someone challenges the choice.
 
 * **Decision**: clients store `sha256(key)` only; keys need ≥ 128 bits; presented keys under 22
   characters are rejected before hashing; lookup compares against **every** hash with
-  `hmac.compare_digest` (📋 T056).
+  `hmac.compare_digest` (✅ T056, `infrastructure/security/key_store.py`).
 * **Why not bcrypt/argon2?** Those are for low-entropy *passwords*. API keys are high-entropy
   random tokens, so a fast hash is safe, and slow hashing would hurt the SC-009 latency budget.
 
@@ -81,9 +82,11 @@ should say when someone challenges the choice.
 
 * **Order**: 413 (size) → 401 (auth) → 400 (JSON/schema).
 * **Why**: FastAPI parses a declared Pydantic body *before* running dependencies, so malformed JSON
-  would return 400 to unauthenticated callers. The chat route will therefore take the raw
-  `Request` and call `model_validate_json` after `require_client` (📋 T064).
-* **Trade-off**: we lose automatic body binding and must supply the OpenAPI schema explicitly.
+  would return 400 to unauthenticated callers. The chat route therefore takes the raw `Request`
+  and calls `model_validate_json` after `require_client` (✅ T064). A test spies on
+  `model_validate_json` to prove it's never called for a bad key.
+* **Trade-off**: we lose automatic body binding and must supply the OpenAPI schema explicitly
+  (`routes/chat.py::request_body_openapi`, merged into the document by `app.py`).
 
 ## D9. Pure ASGI middleware instead of `BaseHTTPMiddleware` (R20, R21)
 
@@ -229,6 +232,82 @@ should say when someone challenges the choice.
   keywords) that the rules classify as *simple*. A rule-based classifier has a ceiling, and the
   dataset is designed to show it.
 
+## D24. Mock retry state keyed by object identity, held weakly (research R11; finding M2)
+
+* **Context**: `transient_then_success` must fail on a request's first attempt and succeed on
+  its retry, independently for concurrent requests, with no global counter. `ProviderRequest`
+  holds dicts, so it isn't hashable.
+* **Decision**: one `ProviderRequest` per HTTP request, reused by every attempt (the lifecycle
+  contract). The mock remembers `id(request)` → `weakref.ref(request)`, checks `ref() is request`
+  on lookup, deletes the entry on the successful retry, and lets the weakref callback delete it
+  if the request is garbage-collected first.
+* **Rejected**: a global attempt counter (concurrent requests would interfere); a counter field
+  on `ProviderRequest` (the domain object would carry test-only state); keying by message content
+  (two identical requests would share state).
+* **Consequence**: the contract is load-bearing. `test_chat_service.py` asserts every retry gets
+  the *same* object, and the mapper test asserts each HTTP request gets a *new* one.
+
+## D25. The middleware, not an exception handler, owns unexpected errors (finding H1)
+
+* **Context**: in Starlette, an `Exception`/500 handler runs in `ServerErrorMiddleware`,
+  **outside** user middleware. By then our request context is gone: no request-id header, no
+  routing record, and uvicorn logs a traceback that may contain prompt text.
+* **Decision**: register no catch-all handler. `RequestContextMiddleware` catches the exception,
+  logs `request_failed` with only the class name, sends a sanitized 500 if the response hasn't
+  started (with a minimal `internal_error` record for authenticated callers), and never
+  re-raises.
+* **After the response started**: nothing more can be sent; the already-finalized record is
+  logged once. The unit test drives this case over raw ASGI, because an in-process HTTP client
+  can't represent a response that a real server would abort.
+* **Interview line**: "Error handling has to live where the context lives."
+
+## D26. `require_client` must be `async def` (finding M3)
+
+* **Context**: FastAPI runs a plain `def` dependency in a thread pool with a **copy** of the
+  context variables. A `client_id` set there would vanish before the route runs.
+* **Decision**: `async def require_client` runs in the request's own task, so the `client_id`
+  it sets is visible to every later log line, and the middleware resets it at the end.
+* **Lesson**: `contextvars` follow tasks and copies, not "the request".
+
+## D27. Two different costs: pre-routing estimate vs usage-based cost (finding M1)
+
+* **Decision**: the routing reason shows the **estimate** used for ranking (input estimate +
+  reserved output). The response metadata and the record show the **usage-based** cost:
+  `(prompt_tokens × input price + completion_tokens × output price) / 1,000,000`, exact
+  `Decimal`, six decimals, `null` without usage.
+* **Free models always cost `0.000000`**, including mock models that carry synthetic prices for
+  ranking tests (they're billed as free; the prices exist only to exercise tie-breaks). A test
+  checks both: the routing reason shows a non-zero estimate while the metadata says
+  `0.000000`.
+* **Why**: one number can't serve both purposes. Ranking happens before any tokens are
+  generated; billing needs actual usage.
+
+## D28. LiteLLM is forced offline at import (finding L5; research R13)
+
+* **Context**: importing LiteLLM fetched a remote model-cost map. The fetch ran in native code,
+  so the test suite's socket guard never saw it: a silent network call from "offline" tests.
+* **Decision**: set `LITELLM_LOCAL_MODEL_COST_MAP=True` and `LITELLM_OFFLINE_MODE=true` with
+  `os.environ.setdefault` *before* `import litellm`, both in `litellm_executor.py` and at the top
+  of `tests/conftest.py`. Prices come from our configuration anyway.
+* **Lesson**: a network guard only proves what it can observe. Know your dependencies' import
+  side effects.
+
+## D29. One shared message-counting function (finding L1)
+
+* **Decision**: `domain/tokens.py::count_message_parts` is the only code that walks message
+  dicts. The API mapper, the mock executor's usage, and the evaluation test helper all call it.
+* **Why**: three copies of a counting loop would drift, and a drift would make the mock's
+  `prompt_tokens` disagree with the router's estimate. A test checks the mapper and the
+  evaluation helper produce identical `RoutingRequest`s over the dataset.
+
+## D30. One clock instance for timing and retries (finding L6)
+
+* **Decision**: `create_app` builds one `SystemClock` and passes it to the middleware and the
+  `RetryPolicy`; the chat route computes `deadline = t0 + total_deadline_s` from the middleware's
+  `t0`.
+* **Why**: the deadline and the retry checks must share one timebase, and tests can replace a
+  single object to control time.
+
 ## Exercises
 
 1. Pick D3 and D12 and argue the *opposite* position for five minutes. Then write the strongest
@@ -242,3 +321,11 @@ should say when someone challenges the choice.
 4. Reproduce D20: temporarily make `_prefilter_needle` return `None` for every keyword, then time
    `uv run pytest tests/unit/domain/test_router.py -k sc003 --durations=1`. Restore it. Then
    explain why `"\u0131".casefold()` alone wasn't enough.
+5. Reproduce D26: change `require_client` to a plain `def` and run
+   `uv run pytest tests/integration -q`. **Nothing fails.** Explain why: the `routing_decision`
+   event carries `client_id` as a record field, not only from the context variable. Then write a
+   test that does fail: log a custom event from inside the route (or check `request_failed` on the
+   500 path) and assert that it carries `client_id`. Revert the change. (This is a real gap for the
+   T073 coverage audit.)
+6. Argue D25 against a colleague who says "just register `app.add_exception_handler(Exception,
+   ...)`". Use the Starlette middleware order in your answer.

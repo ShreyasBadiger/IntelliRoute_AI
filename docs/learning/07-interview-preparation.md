@@ -17,16 +17,18 @@ Answers cite code and spec IDs so you can back every claim.
 > gateway picks the most appropriate configured model per request: it classifies the request with
 > deterministic rules, filters models by authorization, capability, availability and context size,
 > then ranks by priority and cost. It executes through LiteLLM with one bounded retry policy and
-> logs an explainable routing record. I built it spec-first with GitHub Spec Kit: the foundation,
-> configuration and validation system, logging, middleware, health endpoint, and the complete
-> routing engine (classification, eligibility, ranking, explanations) are implemented and tested,
-> including determinism over 80,000 routing decisions. Provider execution and the chat endpoint
-> are next."
+> logs an explainable routing record. I built it spec-first with GitHub Spec Kit, and the full
+> request path is implemented and tested: API key authentication, an OpenAI-compatible chat
+> endpoint verified with the official SDK, the routing engine (determinism checked over 80,000
+> routing decisions), mock and LiteLLM execution with a deadline-bounded retry policy, and a
+> sanitized error contract. What's left is production polish: Docker, operator docs, and a
+> latency benchmark."
 
 **2 minutes** — add: the four-layer architecture with an AST-enforced dependency rule; config
 validated in full at startup with secret detection and provider-prefix binding; free-tier support
 (Groq, OpenRouter, Gemini) where free-only policies structurally prevent paid-model usage;
-non-blocking queue logging; a test suite that physically blocks network access.
+non-blocking queue logging; a test suite of 767 tests that physically blocks network access, so
+no test can call a real provider.
 
 ## 2. Architecture and design
 
@@ -63,7 +65,7 @@ A `Protocol` in `domain/ports.py` that outer layers implement. `Clock` (`monoton
 retry/deadline logic run on virtual time in tests; `ModelExecutor` lets the router/service run
 against a mock executor or LiteLLM without code changes.
 
-## 3. Routing algorithms (✅ implemented in the domain; HTTP wiring pending)
+## 3. Routing algorithms (✅ implemented and reachable over HTTP)
 
 **Q6. Explain the eligibility pipeline and why the order matters.**
 Steps 0–5 (FR-005.2): global availability → authorization → capability → availability →
@@ -117,11 +119,12 @@ keywords) to show the rule-based ceiling honestly.
 ## 4. Reliability
 
 **Q10. Describe your retry strategy.**
-One owner: the application `RetryPolicy` (📋 T053). Retries only retryable categories (timeouts,
+One owner: the application `RetryPolicy` (`application/retry.py`). Retries only retryable categories (timeouts,
 connection errors, 429, 500/502/503/504/529), on the same model, up to 2 retries, exponential backoff
 (0.5 s, 1 s) or `Retry-After` if larger, all bounded by an absolute deadline computed once at the API
-boundary; each attempt gets `min(model timeout, deadline − now)`. LiteLLM and SDK retries are
-disabled to avoid multiplicative retry storms.
+boundary; each attempt gets `min(model timeout, deadline − now)`. It won't start a wait that would
+reach the deadline, so a `Retry-After` longer than the time left ends the request immediately with
+502 and one attempt. LiteLLM and SDK retries are disabled to avoid multiplicative retry storms.
 
 **Q11. Why no automatic fallback to another model?**
 Determinism and policy safety. Fallback is where systems accidentally send data to an unapproved or
@@ -140,13 +143,29 @@ is available.
 I/O. On overflow records are dropped and counted, and `log_records_dropped` is reported. Context
 (`request_id`, `client_id`) is stamped in the caller thread from `contextvars` before enqueueing.
 
+**Q13a. What happens when your own code throws an unexpected exception mid-request?**
+The request middleware catches it (there's deliberately no FastAPI catch-all handler, because
+Starlette runs that *outside* user middleware, after the request context is gone). It logs
+`request_failed` with only the exception class, sends a sanitized 500 `internal_error` with the
+request id, and, for an authenticated caller, writes exactly one `internal_error` routing record.
+If the response had already started, it sends nothing more. It never re-raises, so no traceback
+with prompt text reaches the server log.
+
+**Q13b. How does a mock provider simulate "fail once, then succeed" safely under concurrency?**
+Each HTTP request creates one `ProviderRequest` object, and every retry reuses it. The mock
+remembers `id(request)` with a weak reference to the object: the first attempt records it and
+fails, the retry finds the *same* object and succeeds. There's no global counter, nothing is kept
+alive, and an identity check guards against address reuse.
+
 ## 5. Security
 
 **Q14. How are API keys stored and verified?**
 Only SHA-256 hashes in the clients file; keys must have ≥ 128 bits of entropy (fast hashing is safe
-for high-entropy tokens, unlike passwords). Verification (📋 T056) compares against every hash with
-`hmac.compare_digest` (constant time); keys under 22 chars are rejected before hashing; all failures
-return the same 401.
+for high-entropy tokens, unlike passwords). `ApiKeyStore` compares against every hash with
+`hmac.compare_digest` (constant time, and it doesn't stop at the first match); keys under 22 chars
+are rejected before hashing; all failures return the same 401. The FastAPI dependency is
+`async def`, because a sync dependency runs in a thread with a copy of the context variables and the
+`client_id` it set would be lost.
 
 **Q15. How do you prevent secrets in configuration and logs?**
 `extra="forbid"` rejects fields like `api_key`; `looks_like_secret()` rejects key-shaped strings
@@ -170,21 +189,38 @@ Size: only middleware can stop a large body before it's read, and the limit isn'
 Auth-before-parse: otherwise unauthenticated callers could probe the parser and get 400 instead of
 401, and authenticated malformed requests wouldn't get a routing record.
 
+**Q18a. How do you make sure error responses never leak data?**
+Validation messages are built from the field path and error type only, never the submitted value
+(Pydantic's `input` and `ctx` are never read). Provider errors carry only a category, class name and
+status. Unknown and unauthorized explicit models get byte-identical 404s. Tests put unique marker
+strings in the prompt and the `user` field and assert they appear in no error body, header or log
+line.
+
 ## 6. Testing
 
 **Q19. How do you make sure tests never call real LLM APIs?**
 An autouse fixture patches `socket.connect`, `connect_ex`, and asyncio's selector/proactor
-`sock_connect` to raise for non-loopback addresses, and clears all provider keys. Real free-tier
-checks are a separate manual script (📋 T087) that refuses to run under `CI`.
+`sock_connect` to raise for non-loopback addresses, and clears all provider keys. That guard missed
+one thing: LiteLLM fetched a remote cost map at import time from native code. I found it and forced
+LiteLLM offline with environment flags set before import. LiteLLM calls are tested through its
+`mock_response` option or a stubbed `litellm.acompletion`. Real free-tier checks are a separate
+manual script (📋 T087) that refuses to run under `CI`.
 
 **Q20. How would you test retry timing without slow tests?**
 Inject a fake `Clock` whose `sleep` advances virtual time and records waits; assert waits
 `[0.5, 1.0]`, attempt counts, and that the phase ends before the absolute deadline — instant and
-deterministic (📋 T049).
+deterministic (`tests/unit/application/test_retry.py`).
 
 **Q21. How do you test logging that happens on another thread?**
 `LogCapture` handler injected via `create_app(log_handler=…)`; reading `.lines` calls
 `queue.join()` on the listener's queue, so all records are written before assertions.
+
+**Q21a. How do you prove OpenAI compatibility?**
+Two ways. A contract test checks real responses against the OpenAPI document field by field. And
+an SDK test runs the official `openai.AsyncOpenAI` client against the app in-process
+(`httpx.ASGITransport`, `max_retries=0`): completions and model lists parse, and each documented
+error status raises the SDK's standard exception class (`AuthenticationError`, `NotFoundError`,
+…), which is what client code actually catches.
 
 ## 7. Scaling, cost and production
 
@@ -195,10 +231,17 @@ bottleneck is providers: add per-provider concurrency limits and circuit breaker
 quotas — which need shared state (Redis, 🔭). Benchmark first (SC-009 methodology, 📋 T076).
 
 **Q23. How would you add per-tenant budgets?**
-Record usage/cost per routing record (already planned fields), aggregate in PostgreSQL/Redis (🔭),
-and add an eligibility or pre-routing check that excludes paid models when the budget is exhausted —
-as a new spec requirement with tests, preserving determinism by making "budget state" an explicit
-routing input.
+Every routing record already carries usage and a usage-based cost; aggregate them in
+PostgreSQL/Redis (🔭), and add an eligibility or pre-routing check that excludes paid models when
+the budget is exhausted — as a new spec requirement with tests, preserving determinism by making
+"budget state" an explicit routing input.
+
+**Q23a. Your response shows a cost. Is it what the provider charged?**
+It's the usage-based cost: the provider's reported token usage × the configured prices, ÷ 1,000,000,
+in exact `Decimal` with six decimals. It's not an invoice (providers may round or discount), and
+it's distinct from the *estimate* in the routing reason, which was computed before execution to
+rank models. Free models always report `0.000000`, even mock models that carry synthetic prices for
+tie-break tests.
 
 **Q24. What observability would you add before production?**
 Feature 002: Prometheus metrics (request rate, latency histograms, error rate by code, selections per
@@ -210,8 +253,11 @@ keyed by request id, and dashboards. The constitution requires it before externa
 **Q25. How did you use AI assistance responsibly?**
 Spec-first: constitution → spec → clarify → plan → tasks → repeated `/speckit-analyze` passes that
 found real issues (e.g. live tests conflicting with "tests never call real APIs"; a free-model
-zero-price rule contradicting priced mock models). Every change is traced to a requirement and task,
-gated by tests, ruff and mypy strict, and I verified behavior myself.
+zero-price rule contradicting priced mock models; a planned 500 handler that would have run
+outside the request context). Every change is traced to a requirement and task, gated by tests,
+ruff and mypy strict, and I verified behavior myself. When implementation exposed a contradiction
+(per-part token rounding vs a stored total), I stopped and had the decision made explicitly instead
+of quietly picking one in code.
 
 ## 9. System design drills (practice aloud)
 
@@ -232,6 +278,10 @@ gated by tests, ruff and mypy strict, and I verified behavior myself.
 - [ ] I can compute a ranking by hand for `mock-alpha`/`mock-beta`/`mock-gamma`, and verify it
       with `RoutingEngine` ([06](06-testing-and-debugging.md) §6.5).
 - [ ] I can write the routing reason for a decision, character for character.
-- [ ] I can explain why each of D1–D23 ([05](05-technical-decisions.md)) was chosen and its cost.
+- [ ] I can explain why each of D1–D30 ([05](05-technical-decisions.md)) was chosen and its cost.
 - [ ] I can debug a startup `ConfigurationError` and a 413 in VS Code.
+- [ ] I can trace a chat request from the `Authorization` header to the `routing_decision` log
+      line, naming each function on the way.
+- [ ] I can map every error status (400–504, 500) to its cause and explain who produces it.
+- [ ] I can explain the two costs (pre-routing estimate vs usage-based) and why free models are 0.
 - [ ] I can state precisely what is implemented vs planned.

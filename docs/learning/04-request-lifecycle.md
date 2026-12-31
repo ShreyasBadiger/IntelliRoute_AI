@@ -1,9 +1,9 @@
 # 04 — Request Lifecycle
 
-This guide follows a request through the system step by step. Status: startup, `/health`, the
-413 limit and logging run today (✅). The routing decision (§6.1–§6.6) is implemented and tested
-in the domain layer (✅). The HTTP chat path around it (authentication, parsing, execution,
-retries) is planned (📋), and its algorithms come from the approved spec and tasks.
+This guide follows a request through the system step by step. Everything described here is
+implemented and tested (✅): startup, `/health`, the 413 limit, logging, authentication, the
+chat completion path (parsing, routing, execution, retries, response), error mapping, and the
+handling of unexpected exceptions.
 
 ---
 
@@ -24,8 +24,9 @@ sequenceDiagram
 
     UV->>APP: import intelliroute.main → create_app()
     APP->>S: Settings() reads INTELLIROUTE_* and .env
-    APP->>APP: add RequestContextMiddleware(max_request_bytes, SystemClock())
-    APP->>APP: include health router
+    APP->>APP: clock = SystemClock() (one instance)
+    APP->>APP: add RequestContextMiddleware(max_request_bytes, clock)
+    APP->>APP: register error handlers; include health, chat, models routers
     UV->>APP: lifespan startup
     APP->>LOG: configure_logging(level, queue_capacity, handler)
     LOG-->>APP: DropReportingQueueListener (unstarted)
@@ -38,7 +39,8 @@ sequenceDiagram
         APP-->>UV: re-raise → process does not serve traffic
     else valid
         L-->>APP: LoadedConfig(registry, rules, clients)
-        APP->>ST: registry, rules, clients, log_listener
+        APP->>APP: harden_litellm()
+        APP->>ST: registry, rules, clients, key_store, engine, executor,<br/>retry_policy, service, limits, total_deadline_s, clock
         APP-->>UV: ready (logs config_loaded, model_unavailable…)
     end
     Note over UV,APP: on shutdown: stop_logging flushes the queue and restores root handlers
@@ -48,7 +50,7 @@ sequenceDiagram
 with a half-valid registry could route traffic to a misconfigured model. Optional credentials are
 the deliberate exception: their models become `credentials_missing` instead (FR-010.4).
 
-## 2. `GET /health` today ✅
+## 2. `GET /health` ✅
 
 ```mermaid
 sequenceDiagram
@@ -106,11 +108,10 @@ flowchart TD
   parsing attacker-controlled megabytes. Trade-off: an unauthenticated oversized request gets 413
   rather than 401.
 
-## 4. Latency finalization and the routing record 🟡
+## 4. Latency finalization, the routing record, and unexpected errors ✅
 
-The middleware already implements the **finalization hook**; the record type comes in T060.
-
-1. A route will put a record on `request.state.routing_record` (`STATE_ROUTING_RECORD`).
+1. A route (or an exception handler) puts a `RoutingRecord` on `request.state.routing_record`
+   (`STATE_ROUTING_RECORD`).
 2. When the app sends `http.response.start`, `send_with_context` checks
    `isinstance(record, FinalizableRecord)` and calls `record.finalize((now − t0) × 1000)`. The
    response is fully prepared at this point, so `latency_ms` covers authentication, validation,
@@ -119,7 +120,37 @@ The middleware already implements the **finalization hook**; the record type com
    `routing_decision` event. Writing the log is therefore neither measured nor on the client's
    critical path.
 
-Today this path is exercised by `tests/unit/api/test_middleware.py` using a `FakeRecord`.
+Which requests get a record? Every **authenticated** request, whatever its outcome: success,
+invalid JSON, limits, routing and provider failures, and unexpected errors. Requests rejected
+with 413 or 401 get none (there's no client identity to record).
+
+The body's `intelliroute.latency_ms` is measured a moment earlier, while the response is being
+built, so it's *provisional*. The record's value is authoritative and always at least as large.
+
+### Unexpected exceptions (finding H1; research R20)
+
+Starlette sends a FastAPI `Exception`/500 handler to `ServerErrorMiddleware`, which sits
+**outside** user middleware. Such a handler would run after the request context (request id,
+record) was gone. So no catch-all handler is registered; instead the middleware catches the
+exception itself:
+
+```mermaid
+flowchart TD
+    E[exception escapes the app] --> T{_BodyTooLargeError?}
+    T -- yes --> R413[413, as in §3]
+    T -- no --> L[log request_failed<br/>error_class + response_started only]
+    L --> S{response started?}
+    S -- no --> A{ClientContext on state?}
+    A -- yes --> M[replace record with RoutingRecord.minimal<br/>status internal_error, requested_model from state]
+    A -- no --> P[drop any record]
+    M --> X[send 500 internal_error envelope<br/>through send_with_context]
+    P --> X
+    X --> F[record finalized at response start → one routing_decision]
+    S -- yes --> N[send nothing more; the record finalized<br/>at the first start is logged once]
+```
+
+The exception is never re-raised, so uvicorn doesn't print a traceback, and the exception's
+message never reaches a log or a response.
 
 Latency vocabulary (data-model.md, latency definitions):
 
@@ -156,25 +187,23 @@ sequenceDiagram
 
 The event loop thread never performs file or console I/O (NFR-011, constitution Principle IV).
 
-## 6. The chat completion lifecycle (routing ✅, HTTP path 📋)
+## 6. The chat completion lifecycle ✅
 
-This is the core of the product. The routing engine is implemented (T030–T045); the endpoint,
-authentication, execution and retries are next (T046–T065). Read the planned parts as an
-implementation blueprint.
+This is the core of the product (T030–T072).
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant C as Client (OpenAI SDK)
-    participant MW as Middleware ✅
-    participant RT as routes/chat.py 📋
-    participant AUTH as require_client 📋
-    participant MAP as mappers.to_domain 📋
-    participant SVC as ChatCompletionService 📋
-    participant ENG as RoutingEngine ✅
-    participant RP as RetryPolicy 📋
-    participant EX as CompositeExecutor 📋
-    participant P as Provider (via LiteLLM)
+    participant MW as Middleware
+    participant RT as routes/chat.py
+    participant AUTH as require_client
+    participant MAP as mappers.to_domain
+    participant SVC as ChatCompletionService
+    participant ENG as RoutingEngine
+    participant RP as RetryPolicy
+    participant EX as CompositeExecutor
+    participant P as Provider (via LiteLLM) or mock
 
     C->>MW: POST /v1/chat/completions
     MW->>RT: (413 already enforced)
@@ -182,24 +211,57 @@ sequenceDiagram
     AUTH-->>RT: ClientContext or 401 (body never read)
     RT->>RT: body = await request.body(); ChatCompletionRequest.model_validate_json(body)
     Note right of RT: malformed JSON → 400 + minimal routing record
-    RT->>MAP: to_domain(request, limits) → RoutingRequest + ProviderRequest
+    RT->>RT: request.state.requested_model = chat.model
+    RT->>MAP: to_domain(request, limits) → RoutingRequest + new ProviderRequest
+    RT->>RT: deadline = t0 + total_deadline_s (computed once, here)
     RT->>SVC: complete(routing_request, provider_request, client, request_id, deadline)
     SVC->>ENG: route(request, client, rules)
-    ENG-->>SVC: RoutingDecision or RoutingError (403/404/422/503)
+    ENG-->>SVC: RoutingDecision or RoutingError → ChatFailed (403/404/422/503)
     SVC->>RP: run(call, deadline, attempt_timeout_s=selected.timeout_s)
     loop at most 1 + retry_count attempts, within deadline
-        RP->>EX: execute(model, provider_request, min(attempt_timeout, deadline − now))
-        EX->>P: litellm.acompletion(num_retries=0, max_retries=0, …)
+        RP->>EX: execute(model, same provider_request, min(attempt_timeout, deadline − now))
+        EX->>P: mock behavior, or litellm.acompletion(num_retries=0, max_retries=0, …)
         P-->>EX: response / error
         EX-->>RP: ExecutionResult or ProviderError(category)
     end
     RP-->>SVC: ExecutionOutcome (attempts, status, provider_phase_ms)
-    SVC-->>RT: ChatOutcome + RoutingRecord
+    SVC-->>RT: ChatOutcome(result, record, selected) or ChatFailed (502/504)
     RT->>RT: request.state.routing_record = record
     RT-->>MW: 200 OpenAI response + intelliroute metadata + X-IntelliRoute-* headers
     MW->>MW: finalize latency; log routing_decision
     MW-->>C: response
 ```
+
+### 6.0 What the client gets back
+
+```json
+{
+  "id": "chatcmpl-01MB68DF100Z8KSJR63KBT836N",
+  "object": "chat.completion",
+  "created": 1798731000,
+  "model": "mock-general",
+  "choices": [{"index": 0, "message": {"role": "assistant", "content": "Capital of France?"},
+               "finish_reason": "stop"}],
+  "usage": {"prompt_tokens": 9, "completion_tokens": 5, "total_tokens": 14},
+  "intelliroute": {
+    "request_id": "req_01MB68DF100Z8KSJR63KBT836N",
+    "selected_model": "mock-general", "provider": "mock", "classification": "simple",
+    "required_capabilities": ["chat"], "deciding_factor": "priority",
+    "routing_reason": "Classified as simple (default); …", "attempts": 1,
+    "latency_ms": 3.1, "provider_latency_ms": 0.4, "estimated_cost_usd": "0.000000"
+  }
+}
+```
+
+* `id` is the provider's response id when it sent one, otherwise `"chatcmpl-"` + the 26
+  characters after `req_` (finding L4). `created` is the gateway's clock when the response is
+  built.
+* `model` is the **public** id; the provider model string is never exposed.
+* `usage` is `null` when the provider reported none (`mock-nousage`); then
+  `estimated_cost_usd` is `null` too.
+* `message.tool_calls` and `content: null` pass through unchanged.
+* Headers: `x-intelliroute-request-id`, `-model`, `-provider`, `-classification` (the last three
+  only when known; a 404 still carries the classification).
 
 ### 6.1 Algorithm — token estimation ✅ (FR-005.7; `domain/tokens.py`, T030/T033)
 * **Inputs**: `RoutingRequest.text_part_chars` (one count per text part, all roles),
@@ -314,34 +376,56 @@ Classified as simple (default); required capabilities: chat. 14 authorized candi
 * **Why so strict?** SC-003 compares reasons across 1,000 runs and a reversed config, so any
   nondeterminism (set iteration order, float formatting) would fail it.
 
-### 6.7 Algorithm — retry with an absolute deadline 📋 (FR-006.3, FR-009.4, T049/T053)
+### 6.7 Algorithm — retry with an absolute deadline ✅ (FR-006.3, FR-009.4; `application/retry.py`, T049/T053)
 * **Inputs**: `retry_count` (≤ 2), `backoff_base_s` (0.5), absolute `deadline` (request start +
-  60 s, computed once at the API boundary), `attempt_timeout_s` (model's `timeout_s`).
+  60 s, computed once in the chat route), `attempt_timeout_s` (model's `timeout_s`).
 * **Steps**: for attempt n = 1…1+retry_count: if `now ≥ deadline` stop; call with timeout
   `min(attempt_timeout_s, deadline − now)`; on success return; on a **permanent** error return
   immediately; on a **retryable** error (`transient_timeout`, `transient`) wait
   `max(base × 2^(n−1), retry_after_s)` unless that wait would reach the deadline.
 * **Outputs**: result or final error, attempts, `ProviderExecutionStatus`, `provider_phase_ms`.
-* **Never**: change model, retry inside LiteLLM (`num_retries=0`, `max_retries=0`), or exceed the
-  deadline.
+* **Never**: change model, create a second `ProviderRequest`, retry inside LiteLLM
+  (`num_retries=0`, `max_retries=0`), or exceed the deadline.
+* **Worked examples** (fixture models, all with the default `retry_count=2`):
 
-### 6.8 Error mapping summary (FR-009.2)
+  | Model | Attempts | Result |
+  |-------|----------|--------|
+  | `mock-flaky` (`transient_then_success`) | 2 | 200, `intelliroute.attempts == 2` |
+  | `mock-unstable` (always 503) | 3 | 502 `provider_error` |
+  | `mock-timeout` | 3 | 504 `provider_timeout` |
+  | `mock-error` (400, permanent) | 1 | 502, no retry |
+  | `mock-ratelimited` (`Retry-After: 1`) with `total_deadline_s=0.5` | 1 | 502: the wait would pass the deadline |
 
-The domain errors already exist and are raised by the router (✅); turning them into HTTP
-responses is T063 (📋).
+### 6.8 Algorithm — provider error classification ✅ (research R12; `litellm_executor.py::map_exception`)
 
-| Status | `code` | Typical cause |
-|--------|--------|---------------|
-| 400 | `invalid_request` | Malformed JSON *after* auth, schema error, too many messages/images |
-| 401 | `invalid_api_key` | Missing, unknown, disabled, or too-short key |
-| 403 | `no_eligible_model` | Auto routing; caller authorized for no model |
-| 404 | `model_not_found` | Explicit model unknown **or** not authorized (indistinguishable) |
-| 413 | `payload_too_large` | Body over limit ✅ implemented today |
-| 422 | `unsupported_capability` | No authorized model has a required capability |
-| 502 | `provider_error` | Permanent provider error, malformed response, or exhausted retries |
-| 503 | `no_eligible_model` / `no_available_models` | Steps 3–5 / step 0 |
-| 504 | `provider_timeout` | Final attempt timed out |
-| 500 | `internal_error` | Unexpected failure (no stack trace leaked) |
+| Raised by LiteLLM | Category | Retried? |
+|-------------------|----------|----------|
+| `Timeout`, `TimeoutError`, status 408 | `transient_timeout` | yes |
+| `APIConnectionError`, `RateLimitError`, status 429/500/502/503/504/529 | `transient` | yes |
+| anything else (400, 401, 403, 404, 422, unknown classes) | `permanent` | no |
+| no choices / no message in a response | `permanent` (`malformed_response`) | no |
+
+Classes are checked before statuses, and `Timeout` before `APIConnectionError` (it's a
+subclass). A connection error has no HTTP response, so its placeholder status is dropped.
+
+### 6.9 Error mapping summary (FR-009.2; `api/errors.py`, T063) ✅
+
+| Status | `code` | Typical cause | Message (exact where fixed) |
+|--------|--------|---------------|-----------------------------|
+| 400 | `invalid_request` | Malformed JSON *after* auth, schema error, too many messages/images | Field-based; `param` names the field, `null` for malformed JSON |
+| 401 | `invalid_api_key` | Missing, malformed, unknown, disabled, or too-short key | `Invalid or missing API key` (identical for all) |
+| 403 | `no_eligible_model` | Auto routing; caller authorized for no model | `The caller is not authorized to use any model.` |
+| 404 | `model_not_found` | Explicit model unknown **or** not authorized (indistinguishable) | `The model '<id>' does not exist or you do not have access to it.` |
+| 413 | `payload_too_large` | Body over limit (middleware) | `Request body exceeds the maximum allowed size.` |
+| 422 | `unsupported_capability` | No authorized model has a required capability | `No authorized model supports required capabilities: tool_calling` |
+| 502 | `provider_error` | Permanent provider error, malformed response, or exhausted retries | Generic; no provider text |
+| 503 | `no_available_models` | Step 0 | `No models are currently available` |
+| 503 | `no_eligible_model` | Steps 3–5 | `No eligible model: unavailable=1` (non-zero counts, enum order) |
+| 504 | `provider_timeout` | Final attempt timed out | Generic |
+| 500 | `internal_error` | Unexpected failure (middleware, §4) | Generic; no stack trace or exception text |
+
+Every error body is `{"error": {"message", "type", "code", "param", "request_id"}}`, and
+`request_id` matches the `x-intelliroute-request-id` header.
 
 ## 7. Exercises
 
@@ -363,3 +447,12 @@ responses is T063 (📋).
 6. Predict the outcome of an **explicit** request for `mock-gamma` from an `internal-only` caller
    that includes tool definitions. Which error, which `unsatisfied` set, and why doesn't the
    gateway use `mock-alpha` instead?
+7. Send the same malformed body (`{"model": "auto",`) three times to a running gateway: with no
+   key, with a wrong key, and with your valid key. Predict the three status codes and how many
+   `routing_decision` lines appear, then check the log (quickstart S16b).
+8. Request `"model": "mock-flaky"` (with `config/models.mock.yaml`) and read the
+   `routing_decision` line: find `attempts`, `provider_latency_ms` and `overhead_ms`. Why is
+   `provider_latency_ms` larger than the mock's own latency? (Hint: backoff waits count.)
+9. On paper, compute `usage` and `estimated_cost_usd` for `"hello"` sent to a **paid** model
+   priced $3.00 / $15.00 per million tokens, if the provider reports exactly the gateway's
+   estimate for the prompt and a 2-token reply.
